@@ -4,6 +4,7 @@
 //  2. Việc lặp lại       5. Chữ hiển thị
 //  3. Lịch nhắc          6. Dọn dữ liệu, xuất sang Lịch (.ics)
 //                        7. Báo cáo tháng
+//                        8. Nhập việc từ file lịch
 (function (root) {
   'use strict';
   const MIN = 60000, DAY = 86400000;
@@ -381,6 +382,64 @@
     return out.join('\n');
   }
 
+  /* ---------- 8. Nhập việc từ file lịch ---------- */
+  // File lịch là một danh sách việc soạn sẵn ở ngoài app, ví dụ lịch học của một tháng:
+  //   { "app": "nhac-viec", "kind": "lich", "name": "Lịch học tháng 12/2026",
+  //     "tasks": [ { "id": "hoc-b01", "title": "Học buổi 1", "date": "2026-12-24", "note": "..." } ] }
+  // Mỗi việc ghi được: id, title, note, date, time, repeat, lead, star. Chỉ title là bắt buộc.
+  // Khác file sao lưu: nhập file lịch không thay việc đang có, chỉ thêm vào. Mã (id) của từng việc quyết định:
+  //   - mã chưa có trong máy: thêm việc mới;
+  //   - mã đã có, việc chưa xong: sửa việc theo file (ví dụ file tháng sau dời ngày một buổi còn nợ);
+  //   - mã đã có, việc đã xong (kể cả đã dọn khỏi danh sách): để yên, không thêm lại.
+  const PLAN_MAX = 500; // một file lịch nhận tối đa ngần này việc
+  const PLAN_KEYS = ['title', 'note', 'date', 'time', 'repeat', 'lead', 'star'];
+  const isPlan = o => !!o && typeof o === 'object' && o.app === 'nhac-viec' && o.kind === 'lich' && Array.isArray(o.tasks);
+  // Việc không ghi mã thì mã được tính từ chính nội dung của nó. Cùng nội dung thì cùng mã,
+  // nên nhập lại file không sinh ra việc trùng.
+  function contentId(s) {
+    let a = 2166136261, b = 5381;
+    for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = Math.imul(a ^ c, 16777619); b = (Math.imul(b, 33) ^ c) | 0; }
+    return 'f' + (a >>> 0).toString(36) + (b >>> 0).toString(36);
+  }
+  // Xem file lịch sẽ đổi gì trong dữ liệu. Hàm này chưa đổi gì: giao diện dùng kết quả để hỏi người dùng trước.
+  //   add: các việc sẽ thêm        put: các việc đang có sẽ sửa, dạng { id, from, to }
+  //   same: việc đã có y hệt       done: việc đã xong nên để yên
+  //   bad: dòng hỏng (không có tên, hoặc trùng mã với một dòng phía trên trong file)
+  //   over: số dòng bị bỏ vì file dài quá PLAN_MAX
+  function planImport(state, file, now) {
+    const f = isPlan(file) ? file : { tasks: [] };
+    const out = { name: typeof f.name === 'string' ? f.name.replace(/\s+/g, ' ').trim().slice(0, 80) : '', add: [], put: [], same: 0, done: 0, bad: 0, over: Math.max(0, f.tasks.length - PLAN_MAX) };
+    const have = new Map(state.tasks.map(t => [t.id, t])), logged = new Set(state.log.map(x => x.id)), used = new Set(), today = dayOf(now);
+    for (const raw of f.tasks.slice(0, PLAN_MAX)) {
+      const r = raw && typeof raw === 'object' ? raw : {};
+      // Chỉ lấy những gì một file lịch được mang. "Đã xong", "đã báo", số lần xong là chuyện của app, không lấy từ file.
+      const t = cleanTask({ title: typeof r.title === 'string' ? r.title : '', note: typeof r.note === 'string' ? r.note : '', date: r.date, time: r.time, repeat: r.repeat, lead: r.lead, star: r.star === true }, now);
+      if (!t) { out.bad++; continue; }
+      t.id = typeof r.id === 'string' && /^[\w-]{1,40}$/.test(r.id) ? r.id : contentId([t.title, t.date, t.time, t.repeat].join('|'));
+      if (used.has(t.id)) { out.bad++; continue; }
+      used.add(t.id);
+      // Việc lặp lại mà ngày bắt đầu đã qua: tính từ lần lặp gần nhất kể từ hôm nay, để vừa nhập xong không bị "quá hạn".
+      if (t.repeat !== 'none' && t.date < today) { t.date = nextDate(t, addDays(today, -1)); t.anchor = Math.max(t.anchor, parts(t.date)[2]); }
+      const old = have.get(t.id);
+      // Không còn trong danh sách: việc thường mà nhật ký ghi đã xong thì thôi; còn lại (chưa từng có, hoặc đã bị xoá) thì thêm.
+      if (!old) { if (t.repeat === 'none' && logged.has(t.id)) out.done++; else out.add.push(t); continue; }
+      if (old.done) { out.done++; continue; }
+      // Việc lặp lại đang chạy: ngày của nó đã tự dời theo các lần xong. Đừng kéo nó lùi về ngày ghi trong file.
+      if (t.repeat !== 'none' && t.repeat === old.repeat && old.date > t.date && occursOn(t, old.date)) { t.date = old.date; t.anchor = old.anchor; }
+      if (PLAN_KEYS.every(k => old[k] === t[k])) out.same++; else out.put.push({ id: t.id, from: old, to: t });
+    }
+    return out;
+  }
+  // Làm theo kết quả của planImport(). Trả về số việc đã thêm và số việc đã sửa.
+  function applyImport(state, plan, now) {
+    const have = new Map(state.tasks.map(t => [t.id, t]));
+    let add = 0, put = 0;
+    for (const t of plan.add) if (!have.has(t.id)) { state.tasks.push(t); have.set(t.id, t); add++; }
+    // edit() đặt lại "ngày gốc" theo ngày mới. Việc hằng tháng đặt ngày 31 mà lần tới rơi vào 28/2 thì vẫn phải nhớ số 31.
+    for (const p of plan.put) { const t = have.get(p.id); if (t && !t.done) { edit(t, p.to, now); if (t.date) t.anchor = p.to.anchor; put++; } }
+    return { add, put };
+  }
+
   root.Logic = {
     MIN, DAY, REPEATS, LEADS, LEAD_NAMES, WD, LOG_MAX,
     toISO, isISO, isTime, addDays, daysBetween, weekday, daysIn, at, clock, dayOf, addMonth, monthGrid,
@@ -389,6 +448,7 @@
     complete, reopen, snooze, remove, clearDone, edit,
     dayName, longDate, span, lateText, repeatText, lower, summary, plain,
     uid, defaults, cleanTask, cleanState, fold, icsSpan, ics,
-    report, firstMonth, axisTop, reportText
+    report, firstMonth, axisTop, reportText,
+    PLAN_MAX, isPlan, planImport, applyImport
   };
 })(typeof window !== 'undefined' ? window : globalThis);

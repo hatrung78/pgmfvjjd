@@ -2,7 +2,7 @@
 //  1. Giữ một bản của app trong máy, để mất mạng vẫn mở được.
 //  2. Nhận cú bấm vào thông báo rồi chuyển cho app.
 // Cách lấy file: hỏi mạng trước để luôn có bản mới nhất; mạng chậm quá 3 giây hoặc mất mạng thì dùng bản trong máy.
-const CACHE = 'nhac-viec-3'; // sửa app thì tăng số này, và tăng cả BUILD trong app.js
+const CACHE = 'nhac-viec-4'; // sửa app thì tăng số này, và tăng cả BUILD trong app.js
 const FILES = ['./', 'styles.css', 'logic.js', 'chat.js', 'sync.js', 'app.js', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 const KNOWN = new Set(FILES.map(f => new URL(f, self.location).href));
 

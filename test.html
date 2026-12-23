@@ -447,6 +447,81 @@ L.clearDone(repBig);
 eq('nhật ký đầy: chỉ giữ các lần xong gần nhất', [repBig.log.length, repBig.log.some(x => x.id === 'old')], [L.LOG_MAX, false]);
 eq('nhật ký đầy: tháng cũ được báo là có thể thiếu', [L.report(repBig, '2026-12', NOW).partial, L.report(repBig, '2026-11', NOW).partial, L.report(repSt, '2026-11', NOW).partial], [true, true, false]);
 
+/* ---------- Nhập việc từ file lịch ---------- */
+// File lịch khác file sao lưu: chỉ thêm việc, không thay việc đang có. Mã (id) của mỗi việc quyết định thêm, sửa hay bỏ qua.
+const planOf = tasks => ({ app: 'nhac-viec', kind: 'lich', name: '  Lịch học   tháng 12/2026 ', tasks });
+const PF = planOf([
+  { id: 'hoc-b01', title: ' Học buổi 1 ', date: '2026-12-24', note: 'Bài 1, 2, 3' },
+  { id: 'hoc-b02', title: 'Học buổi 2', date: '2026-12-25', time: '20:00', lead: 15, star: true },
+  { id: 'hoc-so-loi', title: 'Đọc lại sổ lỗi sai', date: '2026-12-25', repeat: 'weekly' },
+  { title: 'Việc không ghi mã', date: '2026-12-30' }
+]);
+eq('file lịch: nhận ra đúng loại file', [L.isPlan(PF), L.isPlan({ app: 'nhac-viec', v: 1, data: { tasks: [] } }), L.isPlan({ app: 'khac', kind: 'lich', tasks: [] }), L.isPlan({ app: 'nhac-viec', kind: 'lich', tasks: 'x' }), L.isPlan(null), L.isPlan([])], [true, false, false, false, false, false]);
+const imSt = world([mk({ id: 'cu', title: 'Việc có sẵn', date: '2026-12-23' })]);
+let imP = L.planImport(imSt, PF, NOW);
+eq('file lịch: máy chưa có việc nào trong file thì tất cả là thêm', [imP.name, imP.add.map(t => t.id).slice(0, 3), imP.add.length, imP.put.length, imP.same, imP.done, imP.bad, imP.over], ['Lịch học tháng 12/2026', ['hoc-b01', 'hoc-b02', 'hoc-so-loi'], 4, 0, 0, 0, 0, 0]);
+eq('file lịch: xem trước thì chưa đổi dữ liệu', imSt.tasks.length, 1);
+eq('file lịch: việc được đưa về đúng khuôn', (t => [t.title, t.note, t.date, t.time, t.repeat, t.lead, t.star, t.done, t.seen, t.created, t.count, t.snooze])(imP.add[0]), ['Học buổi 1', 'Bài 1, 2, 3', '2026-12-24', '', 'none', 0, false, false, NOW, NOW, 0, 0]);
+eq('file lịch: giờ, báo trước, dấu sao, kiểu lặp đi theo', [imP.add[1].time, imP.add[1].lead, imP.add[1].star, imP.add[2].repeat], ['20:00', 15, true, 'weekly']);
+ok('file lịch: việc không ghi mã được cấp mã từ nội dung', /^f[0-9a-z]{2,14}$/.test(imP.add[3].id));
+eq('file lịch: cùng nội dung thì cùng mã, khác ngày thì khác mã', (id => [L.planImport(world([]), planOf([{ title: 'Việc không ghi mã', date: '2026-12-30' }]), NOW).add[0].id === id, L.planImport(world([]), planOf([{ title: 'Việc không ghi mã', date: '2026-12-31' }]), NOW).add[0].id === id])(imP.add[3].id), [true, false]);
+eq('file lịch: nhập xong thì thêm vào, việc có sẵn giữ nguyên', [L.applyImport(imSt, imP, NOW), imSt.tasks.map(t => t.id).slice(0, 4)], [{ add: 4, put: 0 }, ['cu', 'hoc-b01', 'hoc-b02', 'hoc-so-loi']]);
+eq('file lịch: việc vừa nhập đọc lại từ máy vẫn y nguyên', JSON.stringify(L.cleanState(JSON.parse(JSON.stringify(imSt)), NOW).tasks), JSON.stringify(imSt.tasks));
+imP = L.planImport(imSt, PF, NOW);
+eq('file lịch: nhập lại cùng file thì không có gì mới', [imP.add.length, imP.put.length, imP.same, imP.done], [0, 0, 4, 0]);
+eq('file lịch: nhập lại thì không sinh việc trùng', [L.applyImport(imSt, imP, NOW), imSt.tasks.length], [{ add: 0, put: 0 }, 5]);
+// Việc trong file có giờ đã qua: nằm ở mục quá hạn, nhưng app không báo dồn lời nhắc cũ.
+const imOld = world([]);
+L.applyImport(imOld, L.planImport(imOld, planOf([{ id: 'p1', title: 'Hôm qua', date: '2026-12-21', time: '09:00' }, { id: 'p2', title: 'Chiều nay', date: '2026-12-22', time: '16:00' }]), NOW), NOW);
+eq('file lịch: việc đã qua giờ không bị báo dồn, việc chưa tới giờ vẫn được nhắc', [L.collect(imOld, NOW + MIN).length, imOld.tasks[0].date, L.isLate(imOld.tasks[0], NOW), L.collect(imOld, T(16, 0)).map(h => h.id)], [0, '2026-12-21', true, ['p2']]);
+// File tháng sau dùng lại mã cũ: buổi còn nợ được dời ngày, buổi đã xong để yên, buổi đã xong rồi dọn cũng để yên.
+const im2 = world([
+  mk({ id: 'hoc-b01', title: 'Học buổi 1', date: '2026-12-24', done: true, doneAt: NOW }),
+  mk({ id: 'hoc-b02', title: 'Học buổi 2', date: '2026-12-18', note: 'ghi chú cũ', snooze: NOW + 5 * MIN, seen: NOW - 5 * MIN, created: NOW - 9 * MIN }),
+  mk({ id: 'hoc-b03', title: 'Học buổi 3', date: '2026-12-21' })
+]);
+im2.log = [{ id: 'hoc-b00', title: 'Học buổi 0', at: NOW - MIN }];
+const PF2 = planOf([
+  { id: 'hoc-b00', title: 'Học buổi 0', date: '2027-01-04' }, { id: 'hoc-b01', title: 'Học buổi 1', date: '2027-01-04' },
+  { id: 'hoc-b02', title: 'Học buổi 2 (dời)', date: '2027-01-05', note: 'ghi chú mới' }, { id: 'hoc-b03', title: 'Học buổi 3', date: '2026-12-21' },
+  { id: 'hoc-b04', title: 'Học buổi 4', date: '2027-01-06' }
+]);
+imP = L.planImport(im2, PF2, NOW);
+eq('file tháng sau: thêm buổi mới, dời buổi còn nợ, bỏ qua buổi đã xong', [imP.add.map(t => t.id), imP.put.map(p => p.id), imP.same, imP.done], [['hoc-b04'], ['hoc-b02'], 1, 2]);
+eq('file tháng sau: số việc đã thêm và đã sửa', L.applyImport(im2, imP, NOW + MIN), { add: 1, put: 1 });
+eq('file tháng sau: việc được dời giữ mã và ngày tạo, nhận ngày, tên, ghi chú mới, bỏ hẹn báo lại', (t => [t.title, t.note, t.date, t.anchor, t.snooze, t.seen, t.created, t.done])(im2.tasks.find(t => t.id === 'hoc-b02')), ['Học buổi 2 (dời)', 'ghi chú mới', '2027-01-05', 5, 0, NOW + MIN, NOW - 9 * MIN, false]);
+eq('file tháng sau: việc đã xong không bị mở lại, không bị đổi ngày', (t => [t.done, t.date])(im2.tasks.find(t => t.id === 'hoc-b01')), [true, '2026-12-24']);
+L.remove(im2, 'hoc-b04');
+eq('file lịch: việc bị xoá tay thì nhập lại sẽ có lại', L.planImport(im2, PF2, NOW).add.map(t => t.id), ['hoc-b04']);
+// Việc lặp lại: ngày của nó tự dời theo các lần xong, nên file không được kéo nó lùi lại.
+const wkFile = planOf([{ id: 'so-loi', title: 'Đọc lại sổ lỗi sai', date: '2026-12-25', repeat: 'weekly' }]);
+const im3 = world([]);
+L.applyImport(im3, L.planImport(im3, wkFile, NOW), NOW);
+L.complete(im3, 'so-loi', T(21, 0, 3)); // xong tối thứ Sáu 25/12: app tự dời sang 01/01
+eq('việc lặp lại đã xong một lần: nhập lại file không kéo lùi ngày', [im3.tasks[0].date, (p => [p.add.length, p.put.length, p.same])(L.planImport(im3, wkFile, T(21, 5, 3)))], ['2027-01-01', [0, 0, 1]]);
+L.remove(im3, 'so-loi');
+eq('việc lặp lại bị xoá tay: nhập lại thì có lại, dù nhật ký còn ghi các lần xong', L.planImport(im3, wkFile, T(21, 5, 3)).add.map(t => t.date), ['2026-12-25']);
+eq('việc lặp lại có ngày bắt đầu đã qua: tính từ lần lặp gần nhất kể từ hôm nay', [L.planImport(world([]), wkFile, T(9, 0, 11)).add[0].date, L.planImport(world([]), planOf([{ id: 'd', title: 'Hằng ngày', date: '2026-12-01', repeat: 'daily' }, { id: 'w', title: 'Ngày thường', date: '2026-12-01', repeat: 'weekdays' }, { id: 'm', title: 'Cuối tháng', date: '2026-10-31', repeat: 'monthly' }]), T(9, 0, 4)).add.map(t => [t.date, t.anchor])], ['2027-01-08', [['2026-12-26', 26], ['2026-12-28', 28], ['2026-12-31', 31]]]);
+const im4 = world([mk({ id: 'so-loi', title: 'Đọc lại sổ lỗi sai', date: '2026-12-11', repeat: 'weekly' })]); // bỏ bê từ 11/12
+imP = L.planImport(im4, wkFile, NOW);
+eq('việc lặp lại đang trễ: file mới đưa nó về lần lặp sắp tới', [imP.put.length, L.applyImport(im4, imP, NOW).put, im4.tasks[0].date], [1, 1, '2026-12-25']);
+eq('việc lặp lại đổi thứ trong file: theo file', L.planImport(world([mk({ id: 'so-loi', title: 'Đọc lại sổ lỗi sai', date: '2027-01-08', repeat: 'weekly' })]), planOf([{ id: 'so-loi', title: 'Đọc lại sổ lỗi sai', date: '2026-12-23', repeat: 'weekly' }]), NOW).put.map(p => p.to.date), ['2026-12-23']);
+const im6 = world([mk({ id: 'm31', title: 'Chốt sổ', date: '2026-12-15', repeat: 'monthly' })]);
+L.applyImport(im6, L.planImport(im6, planOf([{ id: 'm31', title: 'Chốt sổ', date: '2027-01-31', repeat: 'monthly' }]), T(9, 0, 45)), T(9, 0, 45)); // nhập ngày 05/02/2027
+eq('việc hằng tháng ngày 31 nhập vào tháng 2: rơi vào 28/2 nhưng vẫn nhớ ngày 31', [im6.tasks[0].date, im6.tasks[0].anchor, L.step(im6.tasks[0], im6.tasks[0].date)], ['2027-02-28', 31, '2027-03-31']);
+// File bị sửa tay sai: dòng hỏng bị bỏ, giá trị sai về mặc định. File không tự đánh dấu "đã xong" hay "đã báo" được.
+const imBad = L.planImport(world([]), planOf([null, 'chữ', 5, {}, { title: '   ' }, { title: 7 }, { id: 'a', title: 'A' }, { id: 'a', title: 'A lần hai' },
+  { id: 'mã có dấu cách', title: 'B', date: '2026-02-30', time: '25:00', repeat: 'hằng ngày', lead: 7, star: 'true', note: 9, done: true, doneAt: 5, snooze: NOW + MIN, seen: 1, count: 9, created: 1 }]), NOW);
+eq('file lịch: dòng hỏng và dòng trùng mã bị bỏ, có đếm lại', [imBad.bad, imBad.add.map(t => t.title)], [7, ['A', 'B']]);
+eq('file lịch: giá trị sai về mặc định, trạng thái "đã xong", "đã báo" không lấy từ file', (t => [/^f/.test(t.id), t.date, t.time, t.repeat, t.lead, t.star, t.note, t.done, t.doneAt, t.snooze, t.seen, t.count, t.created])(imBad.add[1]), [true, '', '', 'none', 0, false, '', false, 0, 0, NOW, 0, NOW]);
+const imBig = L.planImport(world([]), planOf(Array.from({ length: L.PLAN_MAX + 3 }, (_, i) => ({ title: 'Việc ' + i }))), NOW);
+eq('file lịch: file dài quá thì chỉ nhận phần đầu (và mã tính từ nội dung không đụng nhau)', [imBig.add.length, imBig.over, imBig.bad], [L.PLAN_MAX, 3, 0]);
+eq('file lịch: tên lịch, tên việc, ghi chú dài quá thì bị cắt', (p => [p.name.length, p.add[0].title.length, p.add[0].note.length])(L.planImport(world([]), { app: 'nhac-viec', kind: 'lich', name: 'x'.repeat(300), tasks: [{ title: 'y'.repeat(300), note: 'z'.repeat(3000) }] }, NOW)), [80, 200, 2000]);
+eq('file lịch: đưa nhầm file sao lưu vào thì không làm gì', (p => [p.add.length, p.put.length, p.bad])(L.planImport(world([]), { app: 'nhac-viec', data: { tasks: [{ title: 'x' }] } }, NOW)), [0, 0, 0]);
+const imRace = world([]), pRace = L.planImport(imRace, PF, NOW);
+imRace.tasks.push(mk({ id: 'hoc-b01', title: 'Vừa tới từ máy khác' })); // dữ liệu đổi sau khi xem trước
+eq('file lịch: việc vừa xuất hiện ở nơi khác thì không thêm trùng', [L.applyImport(imRace, pRace, NOW).add, imRace.tasks.filter(t => t.id === 'hoc-b01').length], [3, 1]);
+
 /* ---------- Đồng bộ: phần tính toán ---------- */
 const Y = Sync;
 const sA = mk({ id: 'a', title: 'A', seen: NOW - 9000 }), sB = mk({ id: 'b', title: 'B' }), sC = mk({ id: 'c', title: 'C' }), sD = mk({ id: 'd', title: 'D' });
@@ -615,6 +690,14 @@ waits.push((async () => {
   for (let i = 0; i < 450; i++) dM.state.tasks.push(N('n' + i, 'N' + i));
   dM.save(); s = await dM.sync();
   eq('nhiều việc thì chia thành nhiều gói', [sv2.tasks.size, sv2.calls.length, sv2.calls.slice(1).map(c => c.ops.add.length), s.pending], [450, 4, [200, 200, 50], 0]);
+
+  // Nhập file lịch trên máy đang nối máy chủ: việc mới và việc được dời đều tới máy chủ, máy khác thấy theo.
+  const sv3 = fakeServer(), dP = device(sv3), dQ = device(sv3);
+  dP.put(N('hoc-b02', 'Học buổi 2', { date: '2026-12-18' })); await dP.sync(); await dQ.sync();
+  L.applyImport(dP.state, L.planImport(dP.state, PF, NOW), NOW); dP.save();
+  eq('nhập file lịch: mỗi việc thêm hoặc sửa là một mục chờ gửi', Y.status().pending, 4);
+  s = await dP.sync(); await dQ.sync();
+  eq('nhập file lịch: máy chủ và máy kia nhận đủ, việc được dời có ngày mới', [sv3.tasks.size, sv3.tasks.get('hoc-b02').t.date, dQ.ids().split(' ').length, dQ.get('hoc-b02').date, s.pending], [4, '2026-12-25', 4, '2026-12-25', 0]);
 })().catch(e => ok('đồng bộ: chạy không lỗi (' + (e && e.stack || e) + ')', false)));
 
 Promise.all(waits).then(() => {

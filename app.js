@@ -6,7 +6,7 @@
 (function () {
   'use strict';
   const L = window.Logic, C = window.Chat, S = window.Sync || null;
-  const KEY = 'nhac-viec:v1', OLD = KEY + ':truoc', BROKEN = KEY + ':hong', APP = 'Nhắc việc', BUILD = '3'; // sửa app thì tăng số này, và tăng cả CACHE trong sw.js
+  const KEY = 'nhac-viec:v1', OLD = KEY + ':truoc', BROKEN = KEY + ':hong', APP = 'Nhắc việc', BUILD = '4'; // sửa app thì tăng số này, và tăng cả CACHE trong sw.js
 
   /* =====================================================================
      1. Đồ dùng chung, lưu dữ liệu
@@ -483,7 +483,16 @@
       ${extra}</form>`;
     dlg.showModal();
     paintForm();
+    fitNote();
     if (!t) $('#f-title').focus();
+  }
+  // Ô ghi chú tự cao theo chữ, để ghi chú nhiều dòng (ví dụ của file lịch học) đọc được ngay, không phải cuộn trong một ô hai dòng.
+  // Chiều cao tối đa nằm ở styles.css; quá mức đó thì ô tự có thanh cuộn.
+  function fitNote() {
+    const el = $('#f-note');
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = (el.scrollHeight + el.offsetHeight - el.clientHeight) + 'px';
   }
   function readForm() {
     const date = L.isISO($('#f-date').value) ? $('#f-date').value : '', time = $('#f-time').value;
@@ -841,7 +850,7 @@
       : '<li><b>Đang mở thì nhắc:</b> trong một thẻ trình duyệt, đang thu nhỏ, hay đã cài như một ứng dụng đều được. Khi chạy nền, lời nhắc có thể chậm khoảng một phút.</li><li><b>Đóng hẳn thì không nhắc:</b> lần mở sau, app báo lại những lời nhắc đã lỡ.</li>';
     const when = `<section class="card set"><h2>App nhắc khi nào?</h2><ul class="list">${rules}<li><b>Việc không được quên:</b> mở việc đó, bấm Thêm vào Lịch của máy. Lịch của điện thoại nhắc được cả khi app đóng.</li></ul></section>`;
     const def = `<section class="card set"><h2>Mặc định</h2><label class="field"><span>Giờ nhắc của việc cả ngày</span><input type="time" data-set="allDay" value="${set.allDay}"></label><label class="field"><span>Báo trước cho việc mới</span><select data-set="lead">${L.LEADS.map(n => `<option value="${n}"${n === set.lead ? ' selected' : ''}>${L.LEAD_NAMES[n]}</option>`).join('')}</select></label></section>`;
-    const data = `<section class="card set" id="data"><h2>Dữ liệu</h2><div class="set" id="sync">${syncHTML()}</div><div class="actions"><button class="btn" data-act="export">Xuất file sao lưu</button><button class="btn" data-act="import">Nhập từ file</button></div><button class="btn wide" data-act="ics-all">Đưa các việc sang Lịch của máy</button><button class="btn wide" data-act="clear-done"${done ? '' : ' disabled'}>Dọn ${done} việc đã xong</button><button class="del" data-act="wipe">Xoá hết việc</button></section>`;
+    const data = `<section class="card set" id="data"><h2>Dữ liệu</h2><div class="set" id="sync">${syncHTML()}</div><div class="actions"><button class="btn" data-act="export">Xuất file sao lưu</button><button class="btn" data-act="import">Nhập từ file</button></div><p><b>Nhập từ file</b> nhận hai loại. File sao lưu: thay toàn bộ việc đang có. File lịch (ví dụ lịch học một tháng): chỉ thêm việc mới.</p><button class="btn wide" data-act="ics-all">Đưa các việc sang Lịch của máy</button><button class="btn wide" data-act="clear-done"${done ? '' : ' disabled'}>Dọn ${done} việc đã xong</button><button class="del" data-act="wipe">Xoá hết việc</button></section>`;
     const install = installEvt ? `<section class="card ask"><span class="ico">${ICON.down}</span><div class="grow"><b>Cài vào máy</b><small>Mở nhanh như một ứng dụng, có cửa sổ riêng.</small></div><div class="actions"><button class="btn primary" data-act="install">Cài Nhắc việc</button></div></section>` : '';
     return cols('c3', noti + when, aiHTML(), def + data + install + iosHint() + `<p class="ver">${APP} · bản ${BUILD}</p>`);
   }
@@ -867,15 +876,48 @@
     input.value = '';
     if (!file) return;
     let obj = null;
-    try { if (file.size > 5e6) throw new Error('lớn quá'); obj = JSON.parse(await file.text()); } catch (e) { toast('File này không đọc được. Hãy chọn đúng file sao lưu của Nhắc việc.'); return; }
+    // Vài trình soạn thảo ghi một ký tự vô hình (BOM) ở đầu file. Bỏ nó đi kẻo JSON.parse báo lỗi.
+    try { if (file.size > 5e6) throw new Error('lớn quá'); obj = JSON.parse((await file.text()).replace(/^\uFEFF/, '')); } catch (e) { toast('File này không đọc được. Hãy chọn file sao lưu hoặc file lịch của Nhắc việc.'); return; }
+    // Hai loại file đi chung một nút. File lịch chỉ thêm việc; file sao lưu thay toàn bộ. App tự nhận ra loại nào.
+    if (L.isPlan(obj)) { importPlan(obj); return; }
     const data = obj && obj.app === 'nhac-viec' && obj.data && Array.isArray(obj.data.tasks) ? obj.data : null;
-    if (!data) { toast('Đây không phải file sao lưu của Nhắc việc.'); return; }
+    if (!data) { toast('Đây không phải file sao lưu hay file lịch của Nhắc việc.'); return; }
     const now = Date.now(), next = L.cleanState(data, now), have = state.tasks.length;
     if (!await confirmBox({ title: 'Nhập từ file sao lưu?', text: `File có ${next.tasks.length} việc.${have ? ` ${have} việc đang có trong máy sẽ được thay bằng dữ liệu trong file${shared() ? ', ở cả máy chủ và các máy khác đang dùng chung' : ''}.` : ''}`, yes: 'Nhập', danger: have > 0 })) return;
     // Lời nhắc cũ trong file coi như đã báo, để nhập xong app không báo dồn một loạt.
     change(() => { for (const t of next.tasks) t.seen = now; next.settings.asked = state.settings.asked; state = next; }, true);
     render();
     toast(`Đã nhập ${next.tasks.length} việc.`, true);
+  }
+  // Hộp xem trước khi nhập file lịch: sẽ thêm việc nào, sửa việc nào. Trả về lời hứa giống confirmBox().
+  function planBox(p, now) {
+    const today = L.dayOf(now), a = p.add.length, u = p.put.length;
+    const when = t => (!t.date ? 'Chưa hẹn ngày' : t.repeat !== 'none' ? [L.repeatText(t), t.time].filter(Boolean).join(', ') : t.time ? `${t.time}, ${L.lower(L.dayName(t.date, today))}` : L.dayName(t.date, today));
+    const li = (t, side) => `<li><b>${esc(t.title)}</b><span>${esc(side)}</span></li>`;
+    const moved = x => x.from.date !== x.to.date || x.from.time !== x.to.time || x.from.repeat !== x.to.repeat;
+    // Xếp theo ngày cho dễ soát, dù trong file các việc nằm theo thứ tự nào. Việc mới đứng trước, việc được sửa đứng sau.
+    const rows = p.add.slice().sort(L.byWhen).map(t => li(t, when(t))).join('') + p.put.slice().sort((x, y) => L.byWhen(x.to, y.to)).map(x => li(x.to, moved(x) ? 'dời sang ' + L.lower(when(x.to)) : 'sửa nội dung')).join('');
+    const skip = [p.done ? `${p.done} việc đã xong` : '', p.same ? `${p.same} việc đã có sẵn` : '', p.bad ? `${p.bad} dòng lỗi` : '', p.over ? `${p.over} dòng cuối vì file dài quá ${L.PLAN_MAX} việc` : ''].filter(Boolean).join(', ');
+    const what = (a ? `Thêm ${a} việc mới. ` : '') + (u ? `Sửa ${u} việc đang có theo file. ` : '') + 'Các việc khác trong máy giữ nguyên.' + (skip ? ` Bỏ qua: ${skip}.` : '');
+    const yes = a && u ? `Thêm ${a}, sửa ${u} việc` : a ? `Thêm ${a} việc` : `Sửa ${u} việc`;
+    return new Promise(done => {
+      askDone = done; askYes = false;
+      dlg.innerHTML = `<form method="dialog" id="confirm-form"><h2>${esc(p.name || 'File lịch')}</h2><p class="dim">${esc(what)}</p><ul class="pairs plan" tabindex="0" aria-label="Các việc sẽ thêm hoặc sửa">${rows}</ul><div class="actions"><button type="button" class="btn" data-act="close">Huỷ</button><button class="btn primary">${yes}</button></div></form>`;
+      dlg.showModal();
+    });
+  }
+  // Nhập file lịch (ví dụ lịch học một tháng): chỉ thêm việc, không thay việc đang có. Luật nằm ở logic.js, mục 8.
+  async function importPlan(obj) {
+    syncFromStorage();
+    const p = L.planImport(state, obj, Date.now());
+    if (!p.add.length && !p.put.length) { toast(p.same || p.done ? 'Các việc trong file này đã có trong máy rồi. Không có gì mới để thêm.' : 'File lịch này không có việc nào đọc được.'); return; }
+    if (!await planBox(p, Date.now())) return;
+    // Tính lại ngay lúc ghi: trong lúc hộp hỏi đang mở, dữ liệu có thể đã đổi (thẻ khác, hoặc máy chủ gửi bản mới về).
+    let got = { add: 0, put: 0 };
+    change(() => { const now = Date.now(); got = L.applyImport(state, L.planImport(state, obj, now), now); }, true);
+    if (!got.add && !got.put) { toast('Không có gì mới để thêm.'); return; }
+    ACT.see(); // sang trang Tất cả, mục Chưa xong, để thấy ngay các việc vừa vào
+    toast(got.add && got.put ? `Đã thêm ${got.add} việc, sửa ${got.put} việc.` : got.add ? `Đã thêm ${got.add} việc.` : `Đã sửa ${got.put} việc theo file.`, true);
   }
   // Có máy chủ: sync.js lo gửi và nhận. Khi máy chủ có bản mới hơn thì app nhận về ở đây.
   function adoptRemote(data) {
@@ -999,7 +1041,7 @@
   document.addEventListener('input', ev => {
     const el = ev.target;
     if (el.id === 'q') { ui.query = el.value; paintAll(); }
-    else if (el.closest('#task-form')) { if (el.id === 'f-title') $('#f-err').textContent = ''; paintForm(); }
+    else if (el.closest('#task-form')) { if (el.id === 'f-title') $('#f-err').textContent = ''; if (el.id === 'f-note') fitNote(); paintForm(); }
     else if (el.id === 'ai-key') $('#ai-err').textContent = '';
   });
   document.addEventListener('submit', ev => {
