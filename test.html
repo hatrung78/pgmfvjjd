@@ -1,0 +1,628 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="robots" content="noindex, nofollow">
+<title>Kiểm tra Nhắc việc</title>
+<body>
+<pre id="out">Đang chạy...</pre>
+<script src="logic.js"></script>
+<script src="chat.js"></script>
+<script src="sync.js"></script>
+<script>
+// Bộ kiểm tra tự động. Mở trang này trong trình duyệt: dòng đầu cho biết bao nhiêu bài đạt.
+// Mọi bài đều dùng một "bây giờ" cố định: thứ Ba 22/12/2026, 14:05. Nhờ vậy kết quả không đổi theo ngày chạy.
+const results = [], waits = [];
+const eq = (name, got, want) => results.push([JSON.stringify(got) === JSON.stringify(want), name, got, want]);
+const ok = (name, cond) => results.push([cond === true, name, cond, true]);
+const L = Logic, A = Chat;
+const T = (h, m, plus) => new Date(2026, 11, 22 + (plus || 0), h, m).getTime();
+const NOW = T(14, 5), MIN = 60000;
+const set = L.defaults().settings;
+const mk = o => L.cleanTask(Object.assign({ title: 'Việc', created: NOW, seen: NOW }, o), NOW);
+const world = tasks => Object.assign(L.defaults(), { tasks });
+
+/* ---------- Ngày và giờ ---------- */
+eq('cộng ngày qua năm', L.addDays('2026-12-31', 1), '2027-01-01');
+eq('cộng ngày năm nhuận', L.addDays('2028-02-28', 1), '2028-02-29');
+eq('trừ ngày', L.addDays('2027-01-01', -1), '2026-12-31');
+eq('đếm ngày', L.daysBetween('2026-12-22', '2027-01-01'), 10);
+eq('ngày không có thật', L.isISO('2026-02-30'), false);
+eq('ngày đúng', L.isISO('2026-12-22'), true);
+eq('giờ 24:00 sai', L.isTime('24:00'), false);
+eq('giờ thiếu số 0', L.isTime('9:05'), false);
+eq('giờ đúng', L.isTime('09:05'), true);
+eq('22/12/2026 là thứ Ba', L.weekday('2026-12-22'), 2);
+eq('cộng tháng qua năm', L.addMonth('2026-12', 1), '2027-01');
+eq('trừ tháng qua năm', L.addMonth('2027-01', -1), '2026-12');
+const grid = L.monthGrid('2026-12');
+eq('lịch tháng bắt đầu từ thứ Hai', grid[0], '2026-11-30');
+eq('lịch tháng đủ 5 tuần', grid.length, 35);
+eq('ô cuối lịch tháng', grid[34], '2027-01-03');
+eq('giờ của một mốc', L.clock(T(9, 5)), '09:05');
+eq('ngày của một mốc', L.dayOf(T(23, 59)), '2026-12-22');
+
+/* ---------- Việc lặp lại ---------- */
+eq('hằng ngày', L.step({ repeat: 'daily' }, '2026-12-31'), '2027-01-01');
+eq('ngày thường: thứ Sáu sang thứ Hai', L.step({ repeat: 'weekdays' }, '2026-12-25'), '2026-12-28');
+eq('hằng tuần', L.step({ repeat: 'weekly' }, '2026-12-22'), '2026-12-29');
+eq('hằng tháng ngày 31 vào tháng 2', L.step({ repeat: 'monthly', anchor: 31 }, '2027-01-31'), '2027-02-28');
+eq('hằng tháng quay lại ngày 31', L.step({ repeat: 'monthly', anchor: 31 }, '2027-02-28'), '2027-03-31');
+eq('hằng tháng qua năm', L.step({ repeat: 'monthly', anchor: 15 }, '2026-12-15'), '2027-01-15');
+eq('hằng năm 29/2 sang năm thường', L.step({ repeat: 'yearly', anchor: 29 }, '2028-02-29'), '2029-02-28');
+eq('hằng năm quay lại 29/2', L.step({ repeat: 'yearly', anchor: 29 }, '2031-02-28'), '2032-02-29');
+eq('không lặp', L.step({ repeat: 'none' }, '2026-12-22'), null);
+eq('lần tới bỏ qua các lần đã lỡ', L.nextDate({ repeat: 'daily', date: '2026-12-19' }, '2026-12-22'), '2026-12-23');
+eq('lần tới của việc hằng tuần bị trễ', L.nextDate({ repeat: 'weekly', date: '2026-12-18' }, '2026-12-22'), '2026-12-25');
+const wk = mk({ date: '2026-12-22', repeat: 'weekly' });
+eq('lặp tuần: đúng thứ', L.occursOn(wk, '2026-12-29'), true);
+eq('lặp tuần: sai thứ', L.occursOn(wk, '2026-12-28'), false);
+eq('lặp: trước ngày bắt đầu', L.occursOn(wk, '2026-12-15'), false);
+const mo = mk({ date: '2027-01-31', repeat: 'monthly' });
+eq('ngày gốc hằng tháng', mo.anchor, 31);
+eq('lặp tháng: cuối tháng 2', L.occursOn(mo, '2027-02-28'), true);
+eq('lặp tháng: 31/3', L.occursOn(mo, '2027-03-31'), true);
+eq('lặp tháng: 28/3 không tính', L.occursOn(mo, '2027-03-28'), false);
+eq('ngày thường: thứ Bảy nghỉ', L.occursOn(mk({ date: '2026-12-22', repeat: 'weekdays' }), '2026-12-26'), false);
+eq('việc đã xong không hiện trên lịch', L.occursOn(mk({ date: '2026-12-22', done: true }), '2026-12-22'), false);
+
+/* ---------- Lịch nhắc ---------- */
+const a = mk({ id: 'a', date: '2026-12-22', time: '15:00', lead: 15 });
+eq('hai lần nhắc: báo trước và đúng giờ', L.alerts(a, set), [{ at: T(14, 45), kind: 'early' }, { at: T(15, 0), kind: 'due' }]);
+eq('14:50 chỉ còn lần báo trước', L.pending(a, T(14, 50), set).map(x => x.kind), ['early']);
+let st = world([a]);
+eq('đến giờ báo trước', L.collect(st, T(14, 45)), [{ id: 'a', kind: 'early', at: T(14, 45), missed: false }]);
+eq('không báo lại lần đã báo', L.collect(st, T(14, 46)), []);
+eq('đúng giờ', L.collect(st, T(15, 0)), [{ id: 'a', kind: 'due', at: T(15, 0), missed: false }]);
+eq('báo xong thì hết', L.collect(st, T(15, 30)), []);
+st = world([mk({ id: 'b', date: '2026-12-22', time: '15:00' })]);
+eq('mở app trễ 10 phút: báo là đã lỡ', L.collect(st, T(15, 10)), [{ id: 'b', kind: 'due', at: T(15, 0), missed: true }]);
+st = world([mk({ id: 'c', date: '2026-12-23' }), mk({ id: 'c2', date: '2026-12-24', time: '07:00' })]);
+eq('việc cả ngày nhắc lúc 08:00', L.dueAt(st.tasks[0], set), T(8, 0, 1));
+eq('lần nhắc sớm nhất', L.nextAt(st), T(8, 0, 1));
+eq('việc sắp tới gần nhất', L.nextUp(st, NOW).task.id, 'c');
+eq('chưa có gì thì không hẹn giờ', L.nextAt(world([mk({ id: 'n' })])), null);
+st = world([mk({ id: 'd', date: '2026-12-22', time: '14:00' })]);
+L.snooze(st, 'd', NOW + 10 * MIN, NOW);
+eq('hoãn 10 phút: hẹn báo lại', L.nextAt(st), NOW + 10 * MIN);
+eq('hết 10 phút thì báo lại', L.collect(st, NOW + 10 * MIN).map(h => h.kind), ['snooze']);
+eq('báo lại xong thì xoá hẹn', st.tasks[0].snooze, 0);
+eq('việc đã xong không nhắc', L.alerts(mk({ date: '2026-12-22', time: '15:00', done: true }), set), []);
+eq('việc không hẹn ngày không nhắc', L.alerts(mk({}), set), []);
+eq('quá giờ là trễ', L.isLate(mk({ date: '2026-12-22', time: '14:00' }), NOW), true);
+eq('chưa tới giờ thì chưa trễ', L.isLate(mk({ date: '2026-12-22', time: '15:00' }), NOW), false);
+eq('việc cả ngày hôm nay chưa trễ', L.isLate(mk({ date: '2026-12-22' }), NOW), false);
+eq('việc cả ngày hôm qua là trễ', L.isLate(mk({ date: '2026-12-21' }), NOW), true);
+eq('việc đã xong không trễ', L.isLate(mk({ date: '2026-12-21', done: true }), NOW), false);
+const bk = L.buckets([mk({ date: '2026-12-21' }), mk({ date: '2026-12-22', time: '16:00' }), mk({ date: '2026-12-22' }), mk({ date: '2026-12-25' }), mk({}), mk({ done: true, doneAt: NOW })], NOW);
+eq('chia nhóm', [bk.overdue.length, bk.today.length, bk.upcoming.length, bk.nodate.length, bk.done.length], [1, 2, 1, 1, 1]);
+eq('trong ngày: việc cả ngày đứng trước', bk.today.map(t => t.time), ['', '16:00']);
+
+/* ---------- Đổi dữ liệu ---------- */
+st = world([mk({ id: 'x', date: '2026-12-22', time: '15:00' })]);
+eq('xong việc thường', L.complete(st, 'x', NOW), { next: null });
+eq('đã đánh dấu xong', [st.tasks[0].done, st.tasks[0].doneAt], [true, NOW]);
+eq('xong rồi thì không xong lần nữa', L.complete(st, 'x', NOW), null);
+eq('liệt kê việc xong trong ngày', L.doneOn(st, '2026-12-22').map(d => d.id), ['x']);
+L.reopen(st, 'x');
+eq('mở lại', [st.tasks[0].done, st.tasks[0].doneAt], [false, 0]);
+st = world([mk({ id: 'w', date: '2026-12-22', repeat: 'weekly', title: 'Họp tuần' })]);
+eq('xong việc lặp: dời sang tuần sau', L.complete(st, 'w', NOW), { next: '2026-12-29' });
+eq('việc lặp vẫn mở', [st.tasks[0].done, st.tasks[0].date, st.tasks[0].count, st.log.length], [false, '2026-12-29', 1, 1]);
+eq('lần xong của việc lặp có trong nhật ký', L.doneOn(st, '2026-12-22').map(d => d.title), ['Họp tuần']);
+st = world([mk({ id: 'o', date: '2026-12-19', repeat: 'daily' })]);
+eq('xong việc hằng ngày đang trễ: sang ngày mai', L.complete(st, 'o', NOW), { next: '2026-12-23' });
+const ed = mk({ id: 'e', date: '2026-12-22', time: '15:00', snooze: NOW + MIN });
+L.edit(ed, { title: '  Mới  ', date: '2026-12-31', time: '10:00', repeat: 'monthly', lead: '30', note: 'x', star: 1 }, NOW + 1);
+eq('sửa việc', [ed.title, ed.date, ed.time, ed.repeat, ed.lead, ed.star, ed.anchor], ['Mới', '2026-12-31', '10:00', 'monthly', 30, true, 31]);
+eq('đổi giờ thì chỉ nhắc từ bây giờ', [ed.seen, ed.snooze], [NOW + 1, 0]);
+L.edit(ed, { title: 'Mới', date: '', time: '10:00', repeat: 'monthly', lead: 30 }, NOW + 2);
+eq('bỏ ngày thì bỏ luôn giờ và lặp', [ed.date, ed.time, ed.repeat, ed.anchor], ['', '', 'none', 0]);
+st = world([mk({ id: 'r1' }), mk({ id: 'r2' })]);
+L.remove(st, 'r1');
+eq('xoá việc', st.tasks.map(t => t.id), ['r2']);
+
+/* ---------- Chữ hiển thị ---------- */
+eq('hôm nay', L.dayName('2026-12-22', '2026-12-22'), 'Hôm nay');
+eq('ngày mai', L.dayName('2026-12-23', '2026-12-22'), 'Ngày mai');
+eq('hôm qua', L.dayName('2026-12-21', '2026-12-22'), 'Hôm qua');
+eq('thứ và ngày', L.dayName('2026-12-25', '2026-12-22'), 'Thứ Sáu, 25/12');
+eq('khác năm thì ghi năm', L.dayName('2027-01-01', '2026-12-22'), 'Thứ Sáu, 1/1/2027');
+eq('ngày dài', L.longDate('2026-12-22'), 'Thứ Ba, 22 tháng 12');
+eq('45 phút', L.span(45 * MIN), '45 phút');
+eq('2 giờ 5 phút', L.span(125 * MIN), '2 giờ 5 phút');
+eq('2 giờ', L.span(120 * MIN), '2 giờ');
+eq('3 ngày', L.span(3 * 1440 * MIN), '3 ngày');
+eq('trễ theo giờ', L.lateText(mk({ date: '2026-12-22', time: '13:00' }), NOW), 'trễ 1 giờ 5 phút');
+eq('trễ theo ngày', L.lateText(mk({ date: '2026-12-19' }), NOW), 'trễ 3 ngày');
+eq('lặp tuần ghi thứ', L.repeatText(mk({ date: '2026-12-22', repeat: 'weekly' })), 'Thứ Ba hằng tuần');
+eq('lặp tháng ghi ngày', L.repeatText(mo), 'Ngày 31 hằng tháng');
+eq('lặp năm ghi ngày tháng', L.repeatText(mk({ date: '2026-12-25', repeat: 'yearly' })), '25/12 hằng năm');
+eq('tóm tắt: chưa hẹn ngày', L.summary({ date: '', time: '', repeat: 'none', lead: 0 }, NOW, set).warn, false);
+eq('tóm tắt: báo trước và đúng giờ', L.summary({ date: '2026-12-22', time: '15:00', repeat: 'none', lead: 15 }, NOW, set).text, 'Sẽ nhắc lúc 14:45 và 15:00 hôm nay.');
+eq('tóm tắt: việc cả ngày', L.summary({ date: '2026-12-23', time: '', repeat: 'none', lead: 0 }, NOW, set).text, 'Việc cả ngày, sẽ nhắc lúc 08:00 ngày mai.');
+eq('tóm tắt: cả ngày hôm nay đã qua giờ nhắc', L.summary({ date: '2026-12-22', time: '', repeat: 'none', lead: 0 }, NOW, set).warn, true);
+eq('tóm tắt: giờ đã qua', L.summary({ date: '2026-12-22', time: '09:00', repeat: 'none', lead: 0 }, NOW, set).warn, true);
+eq('tóm tắt: lần báo trước đã qua thì bỏ', L.summary({ date: '2026-12-23', time: '09:00', repeat: 'daily', lead: 1440 }, NOW, set).text, 'Sẽ nhắc lúc 09:00 ngày mai. Lặp lại: Hằng ngày.');
+eq('tóm tắt: hai ngày khác nhau', L.summary({ date: '2026-12-24', time: '09:00', repeat: 'none', lead: 1440 }, NOW, set).text, 'Sẽ nhắc lúc 09:00 ngày mai và 09:00 Thứ Năm, 24/12.');
+eq('bỏ dấu để tìm', L.plain('Họp Đội'), 'hop doi');
+
+/* ---------- Dọn dữ liệu ---------- */
+eq('việc không tên bị bỏ', L.cleanTask({ title: '   ' }, NOW), null);
+eq('không phải việc', L.cleanTask(null, NOW), null);
+const cl = L.cleanTask({ id: 'bad id!', title: ' A ', date: '2026-02-30', time: '09:00', repeat: 'weekly', lead: 7, seen: NOW + 99999, done: 1 }, NOW);
+eq('dọn việc sai', [cl.title, cl.date, cl.time, cl.repeat, cl.lead, cl.done, cl.seen, cl.doneAt], ['A', '', '', 'none', 0, true, NOW, NOW]);
+ok('id sai được cấp lại', /^t[a-z0-9]+$/.test(cl.id));
+eq('dữ liệu hỏng thành dữ liệu trống', L.cleanState('abc', NOW), L.defaults());
+const cs = L.cleanState({ tasks: [{ id: 'same', title: 'A' }, { id: 'same', title: 'B' }, { title: '' }, 5], log: [{ id: 'z', title: 'L', at: NOW }, { title: 1 }], settings: { allDay: '25:00', lead: 15, sound: false, asked: 1 } }, NOW);
+eq('giữ việc đúng, bỏ việc hỏng', cs.tasks.map(t => t.title), ['A', 'B']);
+ok('id trùng được tách ra', cs.tasks[0].id !== cs.tasks[1].id);
+eq('dọn nhật ký', cs.log, [{ id: 'z', title: 'L', at: NOW }]);
+eq('dọn cài đặt', cs.settings, { allDay: '08:00', lead: 15, sound: false, asked: true });
+
+/* ---------- Xuất sang Lịch (.ics) ---------- */
+eq('khoảng 0 phút', L.icsSpan(0), 'PT0M');
+eq('khoảng 8 giờ', L.icsSpan(480), 'PT8H');
+eq('trước 15 phút', L.icsSpan(-15), '-PT15M');
+eq('7 giờ 45 phút', L.icsSpan(465), 'PT7H45M');
+eq('trước 1 ngày', L.icsSpan(-1440), '-PT24H');
+const bytes = s => new TextEncoder().encode(s).length;
+const folded = L.fold('SUMMARY:' + 'ờ'.repeat(60)).split('\r\n');
+ok('dòng dài được gập, mỗi dòng không quá 75 byte', folded.length > 1 && folded.every(x => bytes(x) <= 75));
+ok('dòng gập bắt đầu bằng dấu cách', folded.slice(1).every(x => x[0] === ' '));
+eq('gập không làm mất chữ', folded.map((x, i) => (i ? x.slice(1) : x)).join(''), 'SUMMARY:' + 'ờ'.repeat(60));
+const cal = L.ics([
+  mk({ id: 'a1', title: 'Họp, nhóm; A', note: 'dòng 1\ndòng 2', date: '2026-12-23', time: '09:00', lead: 15 }),
+  mk({ id: 'b1', title: 'Cả ngày', date: '2026-12-25', repeat: 'weekly' }),
+  mk({ id: 'c1', title: 'Cuối tháng', date: '2027-01-31', repeat: 'monthly' }),
+  mk({ id: 'd1', title: 'Đã xong', date: '2026-12-23', done: true }),
+  mk({ id: 'e1', title: 'Không ngày' })
+], set, NOW);
+eq('chỉ xuất việc còn mở và có ngày', cal.split('BEGIN:VEVENT').length - 1, 3);
+ok('dấu phẩy, chấm phẩy được đánh dấu', cal.includes('SUMMARY:Họp\\, nhóm\\; A'));
+ok('ghi chú nhiều dòng', cal.includes('DESCRIPTION:dòng 1\\ndòng 2'));
+ok('việc có giờ', cal.includes('DTSTART:20261223T090000\r\nDTEND:20261223T093000'));
+ok('chuông báo trước và đúng giờ', cal.includes('TRIGGER:-PT15M') && cal.includes('TRIGGER:PT0M'));
+ok('việc cả ngày', cal.includes('DTSTART;VALUE=DATE:20261225\r\nDTEND;VALUE=DATE:20261226'));
+ok('việc cả ngày đổ chuông lúc 8 giờ', cal.includes('TRIGGER:PT8H'));
+ok('lặp tuần', cal.includes('RRULE:FREQ=WEEKLY\r\n'));
+ok('lặp tháng ngày 31 lấy ngày cuối tháng', cal.includes('RRULE:FREQ=MONTHLY;BYMONTHDAY=28,29,30,31;BYSETPOS=-1'));
+ok('kết thúc đúng dạng', cal.startsWith('BEGIN:VCALENDAR\r\n') && cal.endsWith('END:VCALENDAR\r\n'));
+ok('mọi dòng không quá 75 byte', cal.split('\r\n').every(x => bytes(x) <= 75));
+
+/* ---------- Trợ lý: hiểu câu gõ ---------- */
+const P = s => { const p = A.parse(s, NOW); return [p.title, p.date, p.time, p.repeat, p.lead]; };
+eq('giờ, buổi và ngày mai', P('họp nhóm 9h sáng mai'), ['Họp nhóm', '2026-12-23', '09:00', 'none', null]);
+eq('bỏ lời mở đầu "nhắc tôi"', P('nhắc tôi 9h mai đi khám răng'), ['Đi khám răng', '2026-12-23', '09:00', 'none', null]);
+eq('ngày khác, 3h là 3 giờ chiều', P('mai 3h họp'), ['Họp', '2026-12-23', '15:00', 'none', null]);
+eq('không nói buổi: lấy lần gần nhất sắp tới', P('Họp nhóm lúc 9h'), ['Họp nhóm', '2026-12-22', '21:00', 'none', null]);
+eq('giờ 24 tiếng trong hôm nay', P('15h30 họp với sếp'), ['Họp với sếp', '2026-12-22', '15:30', 'none', null]);
+eq('giờ đã qua thì sang ngày mai', P('13h ăn trưa'), ['Ăn trưa', '2026-12-23', '13:00', 'none', null]);
+eq('8h tối', P('8h tối gọi cho mẹ'), ['Gọi cho mẹ', '2026-12-22', '20:00', 'none', null]);
+eq('chỉ nói buổi: lấy giờ quen dùng', P('tối mai đi ăn với Lan'), ['Đi ăn với Lan', '2026-12-23', '19:00', 'none', null]);
+eq('thứ trong tuần', P('thứ 6 nộp báo cáo'), ['Nộp báo cáo', '2026-12-25', '', 'none', null]);
+eq('thứ viết bằng chữ', P('thứ sáu nộp báo cáo'), ['Nộp báo cáo', '2026-12-25', '', 'none', null]);
+eq('thứ viết tắt', P('t6 nộp báo cáo'), ['Nộp báo cáo', '2026-12-25', '', 'none', null]);
+eq('thứ tuần sau', P('thứ ba tuần sau 14h họp phụ huynh'), ['Họp phụ huynh', '2026-12-29', '14:00', 'none', null]);
+eq('đúng thứ hôm nay thì là tuần sau', P('thứ ba họp'), ['Họp', '2026-12-29', '', 'none', null]);
+eq('chủ nhật', P('chủ nhật đi chợ'), ['Đi chợ', '2026-12-27', '', 'none', null]);
+eq('cn', P('cn đi chợ'), ['Đi chợ', '2026-12-27', '', 'none', null]);
+eq('buổi + thứ', P('sáng thứ 7 đi đá bóng'), ['Đi đá bóng', '2026-12-26', '08:00', 'none', null]);
+eq('ngày/tháng', P('25/12 mua quà'), ['Mua quà', '2026-12-25', '', 'none', null]);
+eq('ngày/tháng đã qua là năm sau', P('1/1 chúc tết'), ['Chúc tết', '2027-01-01', '', 'none', null]);
+eq('ngày/tháng/năm', P('họp lớp ngày 5/2/2027'), ['Họp lớp', '2027-02-05', '', 'none', null]);
+eq('ngày N sắp tới', P('ngày 5 đóng tiền nhà'), ['Đóng tiền nhà', '2027-01-05', '', 'none', null]);
+eq('ngày N trong tháng này', P('ngày 25 họp'), ['Họp', '2026-12-25', '', 'none', null]);
+eq('ngày D tháng M', P('20 tháng 1 về quê'), ['Về quê', '2027-01-20', '', 'none', null]);
+eq('30 phút nữa', P('30 phút nữa gọi lại khách'), ['Gọi lại khách', '2026-12-22', '14:35', 'none', null]);
+eq('2 tiếng nữa', P('2 tiếng nữa uống thuốc'), ['Uống thuốc', '2026-12-22', '16:05', 'none', null]);
+eq('3 ngày nữa', P('3 ngày nữa nộp hồ sơ'), ['Nộp hồ sơ', '2026-12-25', '', 'none', null]);
+eq('hằng ngày giữ đúng giờ đã gõ', P('mỗi ngày 6h dậy tập thể dục'), ['Dậy tập thể dục', '2026-12-23', '06:00', 'daily', null]);
+eq('hằng tháng', P('hằng tháng ngày 5 đóng tiền nhà'), ['Đóng tiền nhà', '2027-01-05', '', 'monthly', null]);
+eq('mỗi thứ 2', P('mỗi thứ 2 họp giao ban 8h'), ['Họp giao ban', '2026-12-28', '08:00', 'weekly', null]);
+eq('báo trước 15 phút', P('họp 9h mai nhắc trước 15 phút'), ['Họp', '2026-12-23', '09:00', 'none', 15]);
+eq('báo trước 1 giờ không bị đọc thành 1 giờ sáng', P('nhắc trước 1 giờ họp 9h mai'), ['Họp', '2026-12-23', '09:00', 'none', 60]);
+eq('gõ không dấu', P('hop nhom 9h sang mai'), ['Hop nhom', '2026-12-23', '09:00', 'none', null]);
+eq('"nhac toi" không dấu: toi là tôi', P('nhac toi mai hop'), ['Hop', '2026-12-23', '', 'none', null]);
+eq('"tôi" và "tối" trong một câu', P('nhắc tôi tối mai họp'), ['Họp', '2026-12-23', '19:00', 'none', null]);
+eq('Mai là tên người', P('gọi chị Mai'), ['Gọi chị Mai', '', '', 'none', null]);
+eq('"2 hộp" không phải 2 giờ', P('mua 2 hộp sữa'), ['Mua 2 hộp sữa', '', '', 'none', null]);
+eq('"2g" không phải 2 giờ', P('mua 2g muối'), ['Mua 2g muối', '', '', 'none', null]);
+eq('"năm nay" không phải hôm nay', P('năm nay đi du lịch'), ['Năm nay đi du lịch', '', '', 'none', null]);
+eq('"thứ tự" không phải thứ Tư', P('xếp thứ tự ưu tiên'), ['Xếp thứ tự ưu tiên', '', '', 'none', null]);
+eq('nhắc người khác thì giữ nguyên', P('nhắc anh Nam nộp báo cáo thứ 6'), ['Nhắc anh Nam nộp báo cáo', '2026-12-25', '', 'none', null]);
+eq('"một" không dấu không phải mốt', P('mua mot cai ao'), ['Mua mot cai ao', '', '', 'none', null]);
+eq('mốt', P('mốt đi Đà Lạt'), ['Đi Đà Lạt', '2026-12-24', '', 'none', null]);
+eq('9h30', P('9h30 sáng mai họp'), ['Họp', '2026-12-23', '09:30', 'none', null]);
+eq('9:30', P('mai 9:30 họp'), ['Họp', '2026-12-23', '09:30', 'none', null]);
+eq('9 giờ rưỡi', P('9 giờ rưỡi sáng mai họp'), ['Họp', '2026-12-23', '09:30', 'none', null]);
+eq('9g30', P('mai 9g30 họp'), ['Họp', '2026-12-23', '09:30', 'none', null]);
+eq('9 giờ 15 phút', P('9 giờ 15 phút sáng mai họp'), ['Họp', '2026-12-23', '09:15', 'none', null]);
+eq('hôm nay 9h, lúc đã 14h', P('hôm nay 9h họp'), ['Họp', '2026-12-22', '21:00', 'none', null]);
+eq('tuần sau', P('tuần sau nộp thuế'), ['Nộp thuế', '2026-12-29', '', 'none', null]);
+eq('12h trưa', P('12h trưa mai ăn cưới'), ['Ăn cưới', '2026-12-23', '12:00', 'none', null]);
+eq('10h đêm', P('10h đêm tắt máy'), ['Tắt máy', '2026-12-22', '22:00', 'none', null]);
+eq('giờ không có thật thì bỏ qua', P('mua 25h'), ['Mua 25h', '', '', 'none', null]);
+eq('chữ nối "vào" trước ngày', P('đi khám vào thứ 6'), ['Đi khám', '2026-12-25', '', 'none', null]);
+eq('chỉ có giờ, không có tên', P('9h mai')[0], '');
+eq('câu thường', P('mua sữa'), ['Mua sữa', '', '', 'none', null]);
+eq('mỗi sáng', P('mỗi sáng 6h tập thể dục'), ['Tập thể dục', '2026-12-23', '06:00', 'daily', null]);
+eq('mỗi tối, không nói giờ', P('mỗi tối uống thuốc'), ['Uống thuốc', '2026-12-22', '19:00', 'daily', null]);
+eq('"ăn tối 7h": tối là tên bữa, vẫn giữ trong tên việc', P('ăn tối 7h với Lan'), ['Ăn tối với Lan', '2026-12-22', '19:00', 'none', null]);
+eq('"thu 6 triệu" không phải thứ 6', P('thu 6 triệu tiền nhà'), ['Thu 6 triệu tiền nhà', '', '', 'none', null]);
+eq('gõ không dấu thì "thu 6" là thứ 6', P('thu 6 nop bao cao'), ['Nop bao cao', '2026-12-25', '', 'none', null]);
+eq('2h chiều nay', P('họp 2h chiều nay'), ['Họp', '2026-12-22', '14:00', 'none', null]);
+eq('7 rưỡi', P('7 rưỡi sáng mai họp'), ['Họp', '2026-12-23', '07:30', 'none', null]);
+eq('mùng 5', P('mùng 5 đóng tiền nhà'), ['Đóng tiền nhà', '2027-01-05', '', 'none', null]);
+eq('"trước thứ 6"', P('nộp báo cáo trước thứ 6'), ['Nộp báo cáo', '2026-12-25', '', 'none', null]);
+eq('ngày khác, 5h giữ là 5 giờ sáng', P('mai 5h dậy ra sân bay'), ['Dậy ra sân bay', '2026-12-23', '05:00', 'none', null]);
+eq('"nhắc tối nay": tối, không phải tôi', P('nhắc tối nay họp'), ['Họp', '2026-12-22', '19:00', 'none', null]);
+eq('"nhắc giúp tôi là"', P('nhắc giúp tôi là mai họp'), ['Họp', '2026-12-23', '', 'none', null]);
+eq('"ghi lại" là một phần của việc', P('ghi lại số điện thoại của Lan'), ['Ghi lại số điện thoại của Lan', '', '', 'none', null]);
+eq('"nhớ" ở đầu câu', P('nhớ mua sữa'), ['Mua sữa', '', '', 'none', null]);
+eq('"nho" là quả nho', P('nho xanh 2 ký cho mẹ'), ['Nho xanh 2 ký cho mẹ', '', '', 'none', null]);
+eq('gõ toàn chữ hoa', P('HỌP NHÓM 9H SÁNG MAI'), ['HỌP NHÓM', '2026-12-23', '09:00', 'none', null]);
+eq('sau 20 phút', P('sau 20 phút tắt bếp'), ['Tắt bếp', '2026-12-22', '14:25', 'none', null]);
+eq('nhãn nói rõ khi giờ đã qua', A.plan(world([]), [{ type: 'add', id: null, title: 'Họp', note: null, date: '2026-12-22', time: '09:00', repeat: 'none', lead: null, minutes: null, star: null }], NOW).ops[0].label, 'Thêm “Họp”: 09:00, hôm nay · giờ nhắc đã qua nên app không nhắc');
+
+let lo = A.local('họp nhóm 9h sáng mai', world([]), NOW);
+eq('chế độ cơ bản: thêm việc', lo.actions.map(x => [x.type, x.title, x.date, x.time]), [['add', 'Họp nhóm', '2026-12-23', '09:00']]);
+eq('chế độ cơ bản: câu hỏi thì không thêm', A.local('hôm nay tôi còn việc gì?', world([]), NOW).actions, []);
+eq('chế độ cơ bản: lệnh xoá thì không thêm', A.local('xoá việc họp nhóm', world([]), NOW).actions, []);
+eq('chế độ cơ bản: "sửa xe" vẫn là một việc', A.local('sửa xe 9h mai', world([]), NOW).actions.map(x => x.title), ['Sửa xe']);
+eq('chế độ cơ bản: thiếu tên việc', A.local('9h mai', world([]), NOW).actions, []);
+eq('chế độ cơ bản: câu trống', A.local('   ', world([]), NOW).actions, []);
+
+/* ---------- Trợ lý: soát và áp thay đổi ---------- */
+const act = o => Object.assign({ type: 'add', id: null, title: null, note: null, date: null, time: null, repeat: 'keep', lead: null, minutes: null, star: null }, o);
+st = world([mk({ id: 'p1', title: 'Họp nhóm', date: '2026-12-23', time: '09:00' }), mk({ id: 'p2', title: 'Tập gym', date: '2026-12-22', time: '18:00', repeat: 'daily' }), mk({ id: 'p3', title: 'Cũ', done: true, doneAt: NOW })]);
+st.settings.lead = 5;
+let pl = A.plan(st, [
+  act({ title: ' Mua quà ', date: '2026-12-25', lead: 20, star: true }),   // lead 20 không có trong danh sách: lấy 15
+  act({ title: '' }),                                                     // không tên: bỏ
+  act({ title: 'Gọi điện', time: '16:00' }),                              // có giờ, chưa có ngày: hôm nay
+  act({ title: 'Gọi sớm', time: '09:00' }),                               // giờ đã qua: ngày mai
+  act({ type: 'update', id: 'khong-co', title: 'X' }),                    // id lạ: bỏ
+  act({ type: 'update', id: 'p1' }),                                      // không đổi gì: bỏ
+  act({ type: 'update', id: 'p1', time: '10:30' }),
+  act({ type: 'update', id: 'p2', time: '' , repeat: 'weekly' }),
+  act({ type: 'update', id: 'p3', title: 'Sửa việc đã xong' }),           // việc đã xong: bỏ
+  act({ type: 'done', id: 'p2' }),
+  act({ type: 'snooze', id: 'p1', minutes: 0 }),                          // 0 phút: bỏ
+  act({ type: 'snooze', id: 'p1', minutes: 30 }),
+  act({ type: 'delete', id: 'p3' }),
+  act({ type: 'bay', id: 'p1' }),                                         // loại lạ: bỏ
+  null
+], NOW);
+eq('soát: số đề nghị được nhận và bị bỏ', [pl.ops.length, pl.skipped], [8, 7]);
+eq('soát: các loại', pl.ops.map(o => o.type), ['add', 'add', 'add', 'update', 'update', 'done', 'snooze', 'delete']);
+eq('soát: thêm việc', pl.ops[0].fields, { title: 'Mua quà', note: '', date: '2026-12-25', time: '', repeat: 'none', lead: 15, star: true });
+eq('soát: có giờ chưa có ngày', [pl.ops[1].fields.date, pl.ops[1].fields.lead], ['2026-12-22', 5]);
+eq('soát: giờ đã qua', pl.ops[2].fields.date, '2026-12-23');
+eq('soát: sửa giờ, giữ phần còn lại', [pl.ops[3].fields.title, pl.ops[3].fields.date, pl.ops[3].fields.time], ['Họp nhóm', '2026-12-23', '10:30']);
+eq('soát: bỏ giờ và đổi lặp', [pl.ops[4].fields.time, pl.ops[4].fields.repeat], ['', 'weekly']);
+eq('nhãn thêm việc', pl.ops[0].label, 'Thêm “Mua quà”: cả ngày, Thứ Sáu, 25/12 · Trước 15 phút');
+eq('nhãn sửa việc', pl.ops[3].label, 'Sửa “Họp nhóm”: 10:30, ngày mai');
+eq('nhãn xong việc lặp', pl.ops[5].label, 'Xong “Tập gym”, lần tới ngày mai');
+eq('nhãn báo lại', pl.ops[6].label, 'Báo lại “Họp nhóm” sau 30 phút');
+eq('nhãn xoá', pl.ops[7].label, 'Xoá “Cũ”');
+eq('áp: số thay đổi', A.apply(st, pl.ops.filter(o => o.type !== 'delete'), NOW), 7);
+eq('áp: danh sách sau khi thêm', st.tasks.map(t => t.title), ['Họp nhóm', 'Tập gym', 'Cũ', 'Mua quà', 'Gọi điện', 'Gọi sớm']);
+eq('áp: việc được sửa', [st.tasks[0].time, st.tasks[0].snooze], ['10:30', NOW + 30 * MIN]);
+eq('áp: việc lặp được dời sau khi xong', [st.tasks[1].date, st.tasks[1].repeat, st.tasks[1].done], ['2026-12-29', 'weekly', false]);
+eq('áp: xoá sau khi người dùng đồng ý', [A.apply(st, pl.ops.filter(o => o.type === 'delete'), NOW), st.tasks.some(t => t.id === 'p3')], [1, false]);
+eq('soát: tối đa 20 đề nghị', A.plan(world([]), Array.from({ length: 30 }, (_, i) => act({ title: 'V' + i })), NOW).ops.length, 20);
+eq('soát: không phải danh sách', A.plan(world([]), 'abc', NOW), { ops: [], skipped: 0 });
+
+/* ---------- Trợ lý: soạn yêu cầu gửi Claude ---------- */
+const fakeKey = 'sk-' + 'ant-' + 'x'.repeat(24);
+eq('key trống', A.checkKey('') !== '', true);
+eq('key có dấu cách', A.checkKey('sk-ant-abc def-0000000000000') !== '', true);
+eq('key quản trị', /Admin/.test(A.checkKey('sk-ant-admin01-' + 'x'.repeat(20))), true);
+eq('key sai đầu', A.checkKey('abc' + 'x'.repeat(30)) !== '', true);
+eq('key đúng dạng', A.checkKey('  ' + fakeKey + ' '), '');
+eq('đuôi key', A.keyTail(fakeKey), '…xxxx');
+st = world([mk({ id: 'q1', title: 'Họp nhóm', date: '2026-12-23', time: '09:00', lead: 15, note: 'phòng 2' }), mk({ id: 'q2', title: 'Xong rồi', done: true, doneAt: T(10, 0) })]);
+const rq = A.request(st, [{ who: 'me', text: 'chào' }, { who: 'bot', text: 'Chào bạn' }], 'dời họp nhóm sang 10h', NOW);
+ok('yêu cầu: có thời điểm hiện tại', rq.content.includes('<bay_gio>Thứ Ba, 2026-12-22 14:05</bay_gio>'));
+ok('yêu cầu: lịch 14 ngày', rq.content.includes('Thứ Ba 2026-12-22 (hôm nay); Thứ Tư 2026-12-23 (ngày mai)') && rq.content.includes('Thứ Hai 2027-01-04'));
+ok('yêu cầu: việc đang mở', rq.content.includes('{"id":"q1","title":"Họp nhóm","date":"2026-12-23","time":"09:00","lead":15,"note":"phòng 2"}'));
+ok('yêu cầu: việc mới xong', rq.content.includes('{"id":"q2","title":"Xong rồi","xong_luc":"2026-12-22 10:00"}'));
+ok('yêu cầu: trò chuyện trước đó', rq.content.includes('Người dùng: chào\nTrợ lý: Chào bạn'));
+ok('yêu cầu: câu mới nằm cuối', rq.content.endsWith('<cau_moi>\ndời họp nhóm sang 10h\n</cau_moi>'));
+ok('yêu cầu: câu quá dài bị cắt', A.request(st, [], 'a'.repeat(5000), NOW).content.length < 3000);
+const bo = A.body(rq, 'claude-opus-5-6', false), bh = A.body(rq, 'claude-haiku-5-5', false);
+eq('thân yêu cầu: các trường', Object.keys(bo), ['model', 'max_tokens', 'system', 'messages', 'output_config', 'fallbacks']);
+eq('thân yêu cầu: khuôn JSON và mức effort', [bo.output_config.format.type, bo.output_config.effort, bo.fallbacks, bo.messages.length, bo.messages[0].role], ['json_schema', 'low', 'default', 1, 'user']);
+eq('Haiku không gửi fallbacks', 'fallbacks' in bh, false);
+eq('bỏ fallbacks khi máy chủ không nhận', 'fallbacks' in A.body(rq, 'claude-opus-5-6', true), false);
+const ho = A.headers(fakeKey, 'claude-opus-5-6', false), hh = A.headers(fakeKey, 'claude-haiku-5-5', false);
+eq('đầu yêu cầu Opus', [ho['x-api-key'], ho['anthropic-version'], ho['anthropic-dangerous-direct-browser-access'], ho['anthropic-beta']], [fakeKey, '2026-10-21', 'true', 'server-side-fallback-2026-07-01']);
+eq('đầu yêu cầu Haiku không có beta', 'anthropic-beta' in hh, false);
+// Khuôn phải theo luật của Claude: object nào cũng khoá additionalProperties, mọi trường đều bắt buộc, không quá 16 trường nhận nhiều kiểu.
+let unions = 0;
+const strict = s => {
+  if (!s || typeof s !== 'object') return true;
+  if (Array.isArray(s.type)) unions++;
+  if (s.type === 'object') return s.additionalProperties === false && JSON.stringify(Object.keys(s.properties)) === JSON.stringify(s.required) && Object.values(s.properties).every(strict);
+  if (s.type === 'array') return strict(s.items);
+  return true;
+};
+ok('khuôn đúng luật', strict(A.SCHEMA));
+ok('khuôn: không quá 16 trường nhiều kiểu', unions <= 16);
+eq('khuôn: trường cuối của action là trường ngắn', A.SCHEMA.properties.actions.items.required.slice(-1), ['star']);
+
+/* ---------- Trợ lý: đọc câu trả lời ---------- */
+const reply = (obj, more) => Object.assign({ model: 'claude-opus-5-6', stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: JSON.stringify(obj) }], usage: { input_tokens: 2000, output_tokens: 500 } }, more || {});
+const codeOf = fn => { try { fn(); return 'không lỗi'; } catch (e) { return e.code; } };
+eq('đọc câu trả lời', A.read(reply({ actions: [], reply: 'Chào' })), { reply: 'Chào', actions: [] });
+eq('lấy khối chữ cuối cùng', A.read(reply({}, { content: [{ type: 'text', text: 'nháp' }, { type: 'text', text: '{"actions":[],"reply":"B"}' }] })).reply, 'B');
+eq('bị từ chối', codeOf(() => A.read(reply({}, { stop_reason: 'refusal' }))), 'refusal');
+eq('bị cắt', codeOf(() => A.read(reply({}, { stop_reason: 'max_tokens' }))), 'cut');
+eq('sai khuôn', codeOf(() => A.read(reply({}, { stop_reason: 'schema_enforcement_failed' }))), 'schema');
+eq('không có chữ', codeOf(() => A.read(reply({}, { content: [] }))), 'empty');
+eq('JSON hỏng', codeOf(() => A.read(reply({}, { content: [{ type: 'text', text: '{"reply":' }] }))), 'parse');
+eq('thiếu trường', codeOf(() => A.read(reply({ reply: 'thiếu actions' }))), 'parse');
+const errBody = (type, message, code) => ({ type: 'error', error: Object.assign({ type, message }, code ? { details: { error_code: code } } : {}), request_id: 'req_1' });
+eq('lỗi 401: key', A.explain(401, errBody('authentication_error', 'invalid x-api-key')).code, 'key');
+eq('lỗi 401 do chặn trình duyệt', A.explain(401, errBody('authentication_error', 'CORS requests are not allowed for this Organization because of its settings')).code, 'cors');
+eq('hết tín dụng', A.explain(400, errBody('invalid_request_error', 'Your credit balance is too low to access the Anthropic API.')).code, 'credit');
+eq('chạm hạn mức tháng', [A.explain(429, errBody('rate_limit_error', 'You have reached your API usage limits', 'enforced_spend_limit_reached')).code, A.explain(429, errBody('rate_limit_error', 'x', 'enforced_spend_limit_reached')).retry], ['limit', false]);
+eq('quá nhiều yêu cầu thì thử lại', [A.explain(429, errBody('rate_limit_error', 'rate limit')).code, A.explain(429, errBody('rate_limit_error', 'rate limit')).retry], ['busy', true]);
+eq('máy chủ bận thì thử lại', A.explain(529, errBody('overloaded_error', 'Overloaded')).retry, true);
+eq('máy chủ bảo đừng thử lại', A.explain(500, errBody('api_error', 'x'), false).retry, false);
+eq('lỗi lạ kèm mã yêu cầu', /req_1/.test(A.explain(400, errBody('invalid_request_error', 'something odd')).message), true);
+eq('ước lượng tiền Opus', A.cost('claude-opus-5-6', { input_tokens: 2000, output_tokens: 500 }), 468);
+eq('ước lượng tiền Haiku', A.cost('claude-haiku-5-5', { input_tokens: 2000, output_tokens: 500 }), 12);
+
+/* ---------- Trợ lý: gửi đi (dùng máy chủ giả, không gọi ra mạng) ---------- */
+const res = (status, data, hdr) => ({ ok: status >= 200 && status < 300, status, json: async () => data, headers: { get: k => (hdr || {})[k] || null } });
+const cfgO = { key: fakeKey, model: 'claude-opus-5-6', noFallback: false }, cfgH = { key: fakeKey, model: 'claude-haiku-5-5', noFallback: false };
+// Chạy A.call với một dãy câu trả lời giả. Trả về kết quả, số lần gọi và các yêu cầu đã gửi.
+async function run(steps, more) {
+  const sent = [], naps = [];
+  const fetch = async (url, init) => { const step = steps[Math.min(sent.length, steps.length - 1)]; sent.push({ url, headers: init.headers, body: JSON.parse(init.body) }); if (step instanceof Error) throw step; return step; };
+  const o = Object.assign({}, rq, { cfg: cfgO, fetch, sleep: async ms => { naps.push(ms); } }, more || {});
+  try { return { out: await A.call(o), sent, naps }; } catch (e) { return { err: e.code || String(e), sent, naps }; }
+}
+const later = (name, promise, want) => waits.push(promise.then(got => eq(name, got, want), e => eq(name, 'lỗi: ' + e, want)));
+later('gửi: thành công', run([res(200, reply({ actions: [], reply: 'Chào' }))]).then(r => [r.out.data.reply, r.out.cost, r.out.model, r.sent.length, r.sent[0].url, r.sent[0].body.model, r.sent[0].body.fallbacks, 'thinking' in r.sent[0].body, 'temperature' in r.sent[0].body]),
+  ['Chào', 468, 'claude-opus-5-6', 1, 'https://api.anthropic.com/v1/messages', 'claude-opus-5-6', 'default', false, false]);
+later('gửi: máy chủ bận rồi được', run([res(529, errBody('overloaded_error', 'Overloaded')), res(200, reply({ actions: [], reply: 'OK' }))]).then(r => [r.out.data.reply, r.sent.length, r.naps]), ['OK', 2, [1500]]);
+later('gửi: theo retry-after', run([res(429, errBody('rate_limit_error', 'slow down'), { 'retry-after': '3' }), res(200, reply({ actions: [], reply: 'OK' }))]).then(r => r.naps), [3000]);
+later('gửi: sai key thì dừng ngay', run([res(401, errBody('authentication_error', 'invalid x-api-key'))]).then(r => [r.err, r.sent.length]), ['key', 1]);
+later('gửi: bận mãi thì thôi sau 3 lần', run([res(529, errBody('overloaded_error', 'Overloaded'))]).then(r => [r.err, r.sent.length]), ['server', 3]);
+later('gửi: trả lời sai khuôn thì gửi lại 1 lần', run([res(200, reply({}, { stop_reason: 'schema_enforcement_failed' }))]).then(r => [r.err, r.sent.length]), ['schema', 2]);
+later('gửi: máy chủ không nhận fallbacks thì bỏ đi và gửi lại', run([res(400, errBody('invalid_request_error', 'fallbacks: Extra inputs are not permitted')), res(200, reply({ actions: [], reply: 'OK' }))]).then(r => [r.out.data.reply, 'fallbacks' in r.sent[1].body, 'anthropic-beta' in r.sent[1].headers]), ['OK', false, false]);
+later('gửi: rớt mạng thử 3 lần', run([new TypeError('Failed to fetch')]).then(r => [r.err, r.sent.length]), ['network', 3]);
+later('gửi: máy chủ bảo đừng thử lại', run([res(500, errBody('api_error', 'x'), { 'x-should-retry': 'false' })]).then(r => [r.err, r.sent.length]), ['server', 1]);
+later('gửi: Haiku không kèm fallbacks', run([res(200, reply({ actions: [], reply: 'OK' }, { model: 'claude-haiku-5-5' }))], { cfg: cfgH }).then(r => [r.out.model, r.out.cost, 'fallbacks' in r.sent[0].body, 'anthropic-beta' in r.sent[0].headers]), ['claude-haiku-5-5', 12, false, false]);
+later('gửi: chưa có key', run([res(200, reply({ actions: [], reply: 'OK' }))], { cfg: { key: '', model: 'claude-opus-5-6' } }).then(r => [r.err, r.sent.length]), ['nokey', 0]);
+const stopped = new AbortController(); stopped.abort();
+later('gửi: người dùng bấm dừng', run([new DOMException('Aborted', 'AbortError')], { signal: stopped.signal }).then(r => r.err), 'stopped');
+
+/* ---------- Dữ liệu lạ (ví dụ file sao lưu bị sửa tay): phải thành số nguyên, vì máy chủ chỉ nhận số nguyên ---------- */
+eq('dọn dữ liệu: số lẻ và số quá lớn về số nguyên an toàn', (t => [t.seen, t.created, t.count, t.doneAt, t.snooze, t.anchor])(L.cleanTask({ title: 'x', date: '2026-12-22', done: true, seen: 1000.7, created: 1e300, count: 1e300, doneAt: 5.5, snooze: '7.9', anchor: 31.6 }, NOW)), [1000, 8.64e15, 1e9, 5, 7, 31]);
+eq('dọn dữ liệu: nhật ký có mốc giờ lạ', L.cleanState({ tasks: [], log: [{ id: 'a', title: 'x', at: 12.9 }, { id: 'b', title: 'y', at: -5 }, { id: 'c', title: 'z', at: 'abc' }, { id: 'd', title: 'w', at: 1e300 }] }, NOW).log, [{ id: 'a', title: 'x', at: 12 }, { id: 'd', title: 'w', at: 8.64e15 }]);
+
+/* ---------- Báo cáo tháng ---------- */
+// Tháng 12/2026 có 5 lần xong: 2 việc thường (ngày 22 và ngày 5) và 3 lần uống thuốc (ngày 21, 20, 5). Tháng 11 có 1.
+// Còn mở trong tháng 12: 1 việc quá hạn (ngày 10), việc uống thuốc tối nay, 1 việc ngày 30. Việc của tháng 1 không tính.
+const d12 = (d, h, mo) => new Date(2026, mo == null ? 11 : mo, d, h || 9, 0).getTime();
+const repSt = world([
+  mk({ id: 'r1', title: 'Nộp báo cáo', date: '2026-12-22', done: true, doneAt: NOW }),
+  mk({ id: 'r2', title: 'Họp nhóm', date: '2026-12-05', done: true, doneAt: d12(5, 10) }),
+  mk({ id: 'r3', title: 'Gia hạn tên miền', date: '2026-12-10' }),
+  mk({ id: 'r4', title: 'Viết bài', date: '2026-12-30', time: '09:00' }),
+  mk({ id: 'r5', title: 'Việc tháng sau', date: '2027-01-02' }),
+  mk({ id: 'r6', title: 'Việc tháng trước', done: true, doneAt: d12(30, 9, 10), created: d12(1, 9, 10) }),
+  mk({ id: 'r7', title: 'Uống thuốc', date: '2026-12-22', time: '21:00', repeat: 'daily' })
+]);
+repSt.log = [{ id: 'r7', title: 'Uống thuốc', at: d12(21, 21) }, { id: 'r7', title: 'Uống thuốc', at: d12(20, 21) }, { id: 'r7', title: 'uống thuốc', at: d12(5, 21) }];
+const repR = L.report(repSt, '2026-12', NOW);
+eq('báo cáo: đếm cả việc thường và các lần xong của việc lặp lại', [repR.total, repR.prev, repR.active], [5, 1, 4]);
+eq('báo cáo: mỗi ngày mấy việc', [repR.days.length, repR.days[4], repR.days[21].n, repR.days[30].n], [31, { iso: '2026-12-05', n: 2 }, 1, 0]);
+eq('báo cáo: ngày nhiều nhất', repR.best, { iso: '2026-12-05', n: 2 });
+eq('báo cáo: gom các lần xong cùng tên, nhiều lần đứng trước', repR.groups.map(g => [g.title, g.n]), [['Uống thuốc', 3], ['Nộp báo cáo', 1], ['Họp nhóm', 1]]);
+eq('báo cáo: việc chưa xong của tháng, và mấy việc quá hạn', [repR.open.map(t => t.id), repR.late], [['r3', 'r7', 'r4'], 1]);
+eq('báo cáo: đang xem tháng này', [repR.current, repR.partial, repR.month, repR.year], [true, false, 12, 2026]);
+eq('báo cáo: tháng trước', (r => [r.total, r.prev, r.current, r.days.length, r.open.length])(L.report(repSt, '2026-11', NOW)), [1, 0, false, 30, 0]);
+eq('báo cáo: tháng trống', (r => [r.total, r.best, r.groups, r.active])(L.report(world([]), '2026-12', NOW)), [0, null, [], 0]);
+eq('báo cáo: tháng 1 so với tháng 12 năm trước', (r => [r.total, r.prev, r.open.map(t => t.id)])(L.report(repSt, '2027-01', NOW)), [0, 5, ['r5']]);
+eq('báo cáo: tháng sớm nhất còn dấu vết', [L.firstMonth(repSt, NOW), L.firstMonth(world([]), NOW), L.firstMonth(world([mk({ date: '2026-09-15' })]), NOW)], ['2026-11', '2026-12', '2026-09']);
+eq('báo cáo: mốc trên của trục đứng', [0, 1, 2, 3, 7, 10, 11, 17, 21, 45, 60, 150].map(L.axisTop), [2, 2, 2, 4, 8, 10, 12, 20, 30, 50, 60, 200]);
+eq('báo cáo: bản chữ để gửi đi', L.reportText(repR, NOW).split('\n'), ['Báo cáo tháng 12/2026 (tính đến 22/12)', 'Đã xong: 5 việc (4 ngày có việc xong).', 'Chưa xong: 3 việc, trong đó 1 việc quá hạn.', '', 'ĐÃ XONG', '- Uống thuốc (3 lần)', '- Nộp báo cáo (22/12)', '- Họp nhóm (5/12)', '', 'CHƯA XONG', '- Gia hạn tên miền (hẹn 10/12, quá hạn)', '- Uống thuốc (hẹn 22/12)', '- Viết bài (hẹn 30/12)']);
+eq('báo cáo: bản chữ của tháng trống', L.reportText(L.report(world([]), '2026-11', NOW), NOW), 'Báo cáo tháng 11/2026\nĐã xong: chưa có việc nào.');
+const repDup = world([mk({ id: 'd1', title: 'Một', done: true, doneAt: NOW })]);
+repDup.log = [{ id: 'd1', title: 'Một', at: NOW }];
+eq('một lần xong không bị đếm hai lần', [L.doneAll(repDup).length, L.report(repDup, '2026-12', NOW).total], [1, 1]);
+// Dọn việc đã xong: việc rời danh sách nhưng để lại một dòng nhật ký, nên báo cáo và lịch không đổi.
+eq('dọn việc đã xong: trả về số việc đã dọn', L.clearDone(repSt), 3);
+eq('dọn việc đã xong: việc rời danh sách, nhật ký giữ lại', [repSt.tasks.map(t => t.id), repSt.log.length, repSt.log[0]], [['r3', 'r4', 'r5', 'r7'], 6, { id: 'r1', title: 'Nộp báo cáo', at: NOW }]);
+eq('dọn việc đã xong: báo cáo không đổi', (r => [r.total, r.prev, r.groups.length])(L.report(repSt, '2026-12', NOW)), [5, 1, 3]);
+eq('dọn việc đã xong: lịch vẫn thấy việc của ngày đó', L.doneOn(repSt, '2026-12-05').map(d => [d.title, d.task]), [['uống thuốc', false], ['Họp nhóm', false]]);
+eq('dọn việc đã xong: không còn gì để dọn', L.clearDone(repSt), 0);
+const repBig = world([mk({ id: 'old', title: 'Cũ', done: true, doneAt: d12(1, 9, 9) })]); // xong từ tháng 10
+repBig.log = Array.from({ length: L.LOG_MAX }, (_, i) => ({ id: 'k', title: 'K', at: NOW - i * MIN }));
+L.clearDone(repBig);
+eq('nhật ký đầy: chỉ giữ các lần xong gần nhất', [repBig.log.length, repBig.log.some(x => x.id === 'old')], [L.LOG_MAX, false]);
+eq('nhật ký đầy: tháng cũ được báo là có thể thiếu', [L.report(repBig, '2026-12', NOW).partial, L.report(repBig, '2026-11', NOW).partial, L.report(repSt, '2026-11', NOW).partial], [true, true, false]);
+
+/* ---------- Đồng bộ: phần tính toán ---------- */
+const Y = Sync;
+const sA = mk({ id: 'a', title: 'A', seen: NOW - 9000 }), sB = mk({ id: 'b', title: 'B' }), sC = mk({ id: 'c', title: 'C' }), sD = mk({ id: 'd', title: 'D' });
+const rawOf = (tasks, log, lead) => JSON.stringify({ v: 1, tasks, log: log || [], settings: { allDay: '08:00', lead: lead || 0, sound: true, asked: false } });
+const D = o => Object.assign({ add: [], put: [], del: [], seen: [], logAdd: [], logDel: [], set: false }, o);
+const kinds = q => [...q.tasks].map(([id, m]) => id + ':' + m[0]).sort().join(' ');
+eq('đồng bộ: so hai bản', Y.diff(rawOf([sA, sB, sC], [{ id: 'x', title: 'X', at: 1 }]), rawOf([Object.assign({}, sA, { seen: NOW - 8000 }), Object.assign({}, sB, { title: 'B2' }), sD], [{ id: 'y', title: 'Y', at: 2 }], 15)),
+  D({ add: ['d'], put: ['b'], del: ['c'], seen: ['a'], logAdd: ['y|2'], logDel: ['x|1'], set: true }));
+eq('đồng bộ: bản đầu tiên thì mọi việc là thêm', Y.diff('', rawOf([sA, sB])), D({ add: ['a', 'b'] }));
+eq('đồng bộ: không đổi gì', Y.diff(rawOf([sA]), rawOf([sA])), D({}));
+let q = Y.blank();
+Y.mark(q, D({ add: ['a'] })); Y.mark(q, D({ put: ['a'] }));
+eq('hàng chờ: thêm rồi sửa vẫn là thêm', kinds(q), 'a:add');
+Y.mark(q, D({ del: ['a'] }));
+eq('hàng chờ: thêm rồi xoá thì vẫn gửi xoá', kinds(q), 'a:del');
+Y.mark(q, D({ add: ['a'] }));
+eq('hàng chờ: xoá rồi thêm lại là thêm', kinds(q), 'a:add');
+q = Y.blank(); Y.mark(q, D({ put: ['b'] })); Y.mark(q, D({ put: ['b'] }));
+eq('hàng chờ: sửa hai lần vẫn một mục', [kinds(q), Y.size(q), q.n], ['b:put', 1, 2]);
+Y.mark(q, D({ del: ['b'] }));
+eq('hàng chờ: sửa rồi xoá là xoá', kinds(q), 'b:del');
+q = Y.blank(); Y.mark(q, D({ seen: ['a'] }));
+eq('hàng chờ: mốc đã báo đứng riêng', [q.seen.has('a'), q.tasks.size], [true, 0]);
+Y.mark(q, D({ put: ['a'] }));
+eq('hàng chờ: sửa thì mốc đã báo đi kèm', [q.seen.size, kinds(q)], [0, 'a:put']);
+const seqBefore = q.tasks.get('a')[1]; Y.mark(q, D({ seen: ['a'] }));
+ok('hàng chờ: mốc đổi sau thì đánh lại số thứ tự', q.tasks.get('a')[1] > seqBefore && q.seen.size === 0);
+q = Y.blank(); Y.mark(q, D({ add: ['a'], put: ['b'], del: ['c'], logAdd: ['y|2'], logDel: ['x|1'], set: true })); Y.mark(q, D({ seen: ['d'] }));
+const stY = { tasks: [sA, sB, sD], log: [{ id: 'y', title: 'Y', at: 2 }], settings: { allDay: '08:00', lead: 15, sound: true } };
+let pk = Y.build(q, stY, 50);
+eq('gói gửi: đủ các loại', [pk.ops.add.map(t => t.id), pk.ops.put.map(t => t.id), pk.ops.del, pk.ops.seen, pk.ops.logAdd, pk.ops.logDel, pk.ops.settings, pk.upto, pk.count],
+  [['a'], ['b'], ['c'], [{ id: 'd', at: sD.seen }], [{ id: 'y', title: 'Y', at: 2 }], [{ id: 'x', at: 1 }], { allDay: '08:00', lead: 15 }, 7, 7]);
+pk = Y.build(q, stY, 2);
+eq('gói gửi: lấy theo thứ tự, không quá mức', [pk.ops.add.length, pk.ops.put.length, pk.ops.del.length, pk.upto, pk.count], [1, 1, 0, 2, 2]);
+Y.settle(q, 2);
+eq('gạch sổ: bỏ mục đã gửi, giữ mục chưa gửi', [kinds(q), Y.size(q)], ['c:del', 5]);
+Y.mark(q, D({ put: ['a'] })); Y.settle(q, 7);
+eq('gạch sổ: mục đổi sau khi gửi thì ở lại', [kinds(q), Y.size(q)], ['a:put', 1]);
+eq('gói gửi: việc không còn trong máy thì gửi xoá', Y.build(Y.mark(Y.blank(), D({ add: ['zz'] })), { tasks: [], log: [] }, 9).ops.del, ['zz']);
+eq('hàng chờ: mã việc trùng tên đặc biệt vẫn giữ được', kinds(Y.mark(Y.blank(), D({ add: ['__proto__', 'constructor'] }))), '__proto__:add constructor:add');
+
+/* ---------- Đồng bộ: chạy với một máy chủ giả trong bộ nhớ (cùng quy tắc với máy chủ .NET) ---------- */
+function fakeServer() {
+  const sv = { db: 'db1', rev: 0, tasks: new Map(), log: new Map(), settings: {}, calls: [], down: false, hook: null };
+  const all = () => ({ tasks: [...sv.tasks.values()].map(r => r.t), log: [...sv.log.values()], settings: Object.assign({}, sv.settings) });
+  sv.fetch = async (url, init) => {
+    const rq = JSON.parse(init.body);
+    sv.calls.push(rq);
+    if (sv.down) throw new TypeError('Failed to fetch');
+    if (sv.hook) { const h = sv.hook; sv.hook = null; h(); }   // chạy đúng lúc gói đang trên đường: giả làm người dùng đổi thêm
+    if (rq.db !== sv.db || rq.rev > sv.rev) return res(200, { db: sv.db, rev: sv.rev, reset: true, skipped: [], data: all() });
+    const next = sv.rev + 1, skipped = [], clash = r => r.rev > rq.rev && r.by !== rq.dev;
+    let changed = 0;
+    const up = (t, insert) => {
+      const r = sv.tasks.get(t.id);
+      if (!r) { if (!insert) { skipped.push(t.id); return; } sv.tasks.set(t.id, { t, rev: next, by: rq.dev }); changed++; }
+      else if (clash(r)) skipped.push(t.id);
+      else { sv.tasks.set(t.id, { t: Object.assign({}, t, { seen: Math.max(t.seen, r.t.seen) }), rev: next, by: rq.dev }); changed++; }
+    };
+    rq.ops.add.forEach(t => up(t, true));
+    rq.ops.put.forEach(t => up(t, false));
+    rq.ops.del.forEach(id => { const r = sv.tasks.get(id); if (!r) return; if (clash(r)) skipped.push(id); else { sv.tasks.delete(id); changed++; } });
+    rq.ops.seen.forEach(s => { const r = sv.tasks.get(s.id); if (r && r.t.seen < s.at) { r.t = Object.assign({}, r.t, { seen: s.at }); changed++; } });
+    rq.ops.logAdd.forEach(x => { const k = x.id + '|' + x.at; if (!sv.log.has(k)) { sv.log.set(k, x); changed++; } });
+    rq.ops.logDel.forEach(x => { if (sv.log.delete(x.id + '|' + x.at)) changed++; });
+    if (rq.ops.settings) for (const k of ['allDay', 'lead']) if (sv.settings[k] !== rq.ops.settings[k]) { sv.settings[k] = rq.ops.settings[k]; changed++; }
+    const stale = rq.rev !== sv.rev;
+    if (changed) sv.rev = next;
+    return res(200, { db: sv.db, rev: sv.rev, reset: false, skipped, data: stale || skipped.length || rq.full ? all() : null });
+  };
+  return sv;
+}
+// Một "trình duyệt" giả: có bộ nhớ riêng, lưu và nhận dữ liệu giống app.js.
+let activeDevice = null;
+function device(sv) {
+  const mem = {}, dv = { state: L.defaults(), raw: '', lost: 0 };
+  const store = { getItem: k => (k in mem ? mem[k] : null), setItem: (k, v) => { mem[k] = String(v); } };
+  dv.use = () => { if (activeDevice !== dv) { activeDevice = dv; Y.start({ base: 'api/', read: () => dv.state, adopt: dv.adopt, lost: n => { dv.lost += n; }, fetch: sv.fetch, store, auto: false }); } };
+  dv.save = () => { dv.use(); const prev = dv.raw; dv.raw = JSON.stringify(dv.state); if (prev !== dv.raw) Y.saved(prev, dv.raw); };
+  dv.adopt = data => {
+    const mine = dv.state, next = L.cleanState({ tasks: data.tasks, log: data.log, settings: Object.assign({}, mine.settings, data.settings) }, NOW);
+    const pure = JSON.stringify(next), seen = new Map(mine.tasks.map(t => [t.id, t.seen]));
+    for (const t of next.tasks) if (seen.has(t.id)) t.seen = Math.max(t.seen, seen.get(t.id));
+    dv.state = next; dv.raw = JSON.stringify(next);
+    Y.saved(pure, dv.raw);
+  };
+  dv.get = id => dv.state.tasks.find(x => x.id === id);
+  dv.put = t => { const i = dv.state.tasks.findIndex(x => x.id === t.id); if (i < 0) dv.state.tasks.push(t); else dv.state.tasks[i] = t; dv.save(); };
+  dv.edit = (id, f) => dv.put(Object.assign({}, dv.get(id), f));
+  dv.del = id => { dv.state.tasks = dv.state.tasks.filter(x => x.id !== id); dv.save(); };
+  dv.ids = () => dv.state.tasks.map(t => t.id).sort().join(' ');
+  dv.sync = async () => { dv.use(); await Y.flush(); return Y.status(); };
+  dv.rev = () => JSON.parse(mem[Y.KEY] || '{}').rev;
+  return dv;
+}
+waits.push((async () => {
+  const sv = fakeServer(), dA = device(sv), dB = device(sv), dC = device(sv);
+  const N = (id, title, more) => mk(Object.assign({ id, title, seen: NOW - 9000 }, more));
+  const row = id => (sv.tasks.get(id) || { t: {} }).t;
+
+  dC.put(N('z', 'Z'));
+  eq('máy chưa nối máy chủ thì không ghi sổ', (dC.use(), Y.status().pending), 0);
+
+  dA.put(N('a', 'A')); dA.put(N('b', 'B'));
+  let s = await dA.sync();
+  eq('lần đầu, máy có sẵn việc: gửi hết lên, kèm cài đặt chung', [sv.tasks.size, sv.rev, s.pending, s.error, sv.calls.length, dA.rev(), sv.settings], [2, 1, 0, '', 2, 1, { allDay: '08:00', lead: 0 }]);
+  s = await dB.sync();
+  eq('lần đầu, máy trống: nhận về', [dB.ids(), s.pending, dB.rev()], ['a b', 0, 1]);
+
+  dB.edit('a', { title: 'A2' });
+  eq('sửa xong thì có một mục chờ gửi', Y.status().pending, 1);
+  await dB.sync();
+  await dA.sync();
+  eq('máy này sửa, máy kia thấy', [row('a').title, dA.get('a').title, dA.rev(), dB.rev()], ['A2', 'A2', 2, 2]);
+
+  dA.edit('b', { title: 'B của A' }); dB.edit('b', { title: 'B của B' });
+  await dA.sync(); s = await dB.sync();
+  eq('hai máy cùng sửa một việc: máy gửi trước thắng, máy sau được báo', [row('b').title, dB.get('b').title, dB.lost, s.pending], ['B của A', 'B của A', 1, 0]);
+
+  dA.del('a'); await dA.sync();
+  dB.edit('a', { title: 'A3' }); await dB.sync();
+  eq('máy này xoá, máy kia sửa: xoá thắng', [sv.tasks.has('a'), dB.ids(), dB.lost], [false, 'b', 2]);
+
+  dA.put(N('c', 'C')); sv.hook = () => dA.edit('c', { title: 'C2' });
+  s = await dA.sync();
+  eq('sửa tiếp trong lúc gói đang đi: bản sau cùng vẫn tới máy chủ', [row('c').title, s.pending], ['C2', 0]);
+
+  dA.put(N('d', 'D')); sv.hook = () => dA.del('d');
+  s = await dA.sync();
+  eq('xoá trong lúc gói thêm đang đi: máy chủ cũng xoá', [sv.tasks.has('d'), s.pending], [false, 0]);
+
+  sv.down = true; dA.put(N('e', 'E')); s = await dA.sync();
+  eq('mất kết nối: giữ lại trong hàng chờ', [s.pending, s.error, sv.tasks.has('e')], [1, 'không gọi được máy chủ', false]);
+  sv.down = false; s = await dA.sync();
+  eq('có lại kết nối: gửi nốt', [s.pending, s.error, sv.tasks.has('e')], [0, '', true]);
+
+  await dB.sync();
+  dB.edit('e', { title: 'E của B' });
+  dA.edit('e', { seen: NOW - 100 });
+  eq('chuông kêu chỉ ghi mốc đã báo, không tính là sửa', (dA.use(), Y.status().pending), 1);
+  await dA.sync(); s = await dB.sync();
+  eq('chuông kêu ở máy này không đè thay đổi của máy kia', [row('e').title, row('e').seen, dB.lost, dB.get('e').seen, s.pending], ['E của B', NOW - 100, 2, NOW - 100, 0]);
+
+  dA.put(N('r', 'R', { date: '2026-12-22', time: '15:00', repeat: 'daily' })); await dA.sync();
+  const keep = JSON.stringify(dA.state);
+  L.complete(dA.state, 'r', NOW); dA.save(); await dA.sync();
+  eq('xong việc lặp lại: máy chủ có nhật ký và ngày mới', [sv.log.size, row('r').date, row('r').count], [1, '2026-12-23', 1]);
+  dA.state = L.cleanState(JSON.parse(keep), NOW); dA.save(); await dA.sync();
+  eq('hoàn tác: nhật ký trên máy chủ cũng mất', [sv.log.size, row('r').date], [0, '2026-12-22']);
+
+  // Dọn việc đã xong ở máy A: máy chủ bỏ việc đó nhưng nhận một dòng nhật ký, nên máy B vẫn thấy nó trong báo cáo.
+  dA.put(N('k', 'Việc đã làm', { done: true, doneAt: NOW })); await dA.sync(); await dB.sync();
+  const repBefore = L.report(dB.state, '2026-12', NOW).total;
+  L.clearDone(dA.state); dA.save(); await dA.sync(); s = await dB.sync();
+  eq('dọn việc đã xong: máy chủ bỏ việc và giữ nhật ký, máy kia thấy báo cáo như cũ', [sv.tasks.has('k'), sv.log.has('k|' + NOW), Boolean(dB.get('k')), repBefore, L.report(dB.state, '2026-12', NOW).total, s.pending], [false, true, false, 1, 1, 0]);
+
+  dA.state.settings.lead = 15; dA.save(); await dA.sync(); await dB.sync();
+  eq('cài đặt chung đi theo', [sv.settings.lead, dB.state.settings.lead], [15, 15]);
+
+  const mine = dA.ids();
+  sv.db = 'db2'; sv.rev = 0; sv.tasks.clear(); sv.log.clear(); sv.settings = {};
+  s = await dA.sync();
+  eq('đổi sang cơ sở dữ liệu khác: máy gửi lại toàn bộ, kèm cài đặt chung', [[...sv.tasks.keys()].sort().join(' '), s.pending, dA.rev(), sv.settings], [mine, 0, 1, { allDay: '08:00', lead: 15 }]);
+
+  const sv2 = fakeServer(), dM = device(sv2);
+  for (let i = 0; i < 450; i++) dM.state.tasks.push(N('n' + i, 'N' + i));
+  dM.save(); s = await dM.sync();
+  eq('nhiều việc thì chia thành nhiều gói', [sv2.tasks.size, sv2.calls.length, sv2.calls.slice(1).map(c => c.ops.add.length), s.pending], [450, 4, [200, 200, 50], 0]);
+})().catch(e => ok('đồng bộ: chạy không lỗi (' + (e && e.stack || e) + ')', false)));
+
+Promise.all(waits).then(() => {
+  const bad = results.filter(x => !x[0]);
+  document.getElementById('out').textContent = `${results.length - bad.length}/${results.length} đạt\n` +
+    bad.map(x => `SAI: ${x[1]}\n   ra:   ${JSON.stringify(x[2])}\n   muốn: ${JSON.stringify(x[3])}`).join('\n');
+  document.title = bad.length ? `SAI ${bad.length}` : `Đạt ${results.length}`;
+});
+</script>
+</body>
+</html>
